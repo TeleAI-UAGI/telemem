@@ -218,7 +218,8 @@ def ask(client, model, prompt, tokens, bucket):
     if response.usage:
         tokens[f"{bucket}_prompt"] += response.usage.prompt_tokens
         tokens[f"{bucket}_completion"] += response.usage.completion_tokens
-    return response.choices[0].message.content.strip()
+    # Some endpoints return no content (e.g. a filtered or reasoning-only reply).
+    return (response.choices[0].message.content or "").strip()
 
 
 def judge(client, model, inst, hypothesis, tokens):
@@ -232,11 +233,59 @@ def judge(client, model, inst, hypothesis, tokens):
 #                          Modes                                              #
 # --------------------------------------------------------------------------- #
 
+FINGERPRINT_KEYS = (
+    "system", "dataset_sha256", "limit", "sample_seed", "answer_base_url", "answer_model",
+    "judge_model", "top_k", "context_char_budget", "grep_char_budget", "telemem_config",
+)
+
+
+def checkpoint_path(args, seed):
+    return f"{args.output}.seed{seed}.partial.json"
+
+
+def run_fingerprint(args):
+    """Settings a checkpoint must share with the run that continues it."""
+    return {k: getattr(args, k, None) for k in FINGERPRINT_KEYS}
+
+
+def save_checkpoint(path, args, results, tokens):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"fingerprint": run_fingerprint(args), "results": results,
+                   "tokens": dict(tokens)}, f, ensure_ascii=False)
+    os.replace(tmp, path)  # atomic: an interrupted write never corrupts the checkpoint
+
+
+def load_checkpoint(path, args):
+    """Results and token counts of an interrupted run, or ([], {}) to start over."""
+    if not (getattr(args, "resume", False) and os.path.exists(path)):
+        return [], {}
+    with open(path, "r", encoding="utf-8") as f:
+        saved = json.load(f)
+    if saved["fingerprint"] != run_fingerprint(args):
+        changed = sorted(k for k in FINGERPRINT_KEYS
+                         if saved["fingerprint"].get(k) != run_fingerprint(args)[k])
+        sys.exit(f"{path} was written with different settings ({', '.join(changed)}); "
+                 "delete it or drop --resume.")
+    return saved["results"], saved["tokens"]
+
+
 def run_seed(instances, args, client, seed):
+    """Answer and judge every instance, checkpointing after each one.
+
+    A run of hundreds of long prompts takes hours; the checkpoint means an API
+    failure costs one question, not the run. --resume continues from it.
+    """
     retriever = RETRIEVERS[args.system]
-    tokens = defaultdict(int)
-    results = []
+    path = checkpoint_path(args, seed)
+    results, saved_tokens = load_checkpoint(path, args)
+    tokens = defaultdict(int, saved_tokens)
+    done_ids = {r["question_id"] for r in results}
+    if done_ids:
+        print(f"[seed {seed}] resuming: {len(done_ids)} of {len(instances)} already answered")
     for i, inst in enumerate(instances):
+        if inst["question_id"] in done_ids:
+            continue
         memories, ingest_s, search_s, meta = retriever(inst, args, f"{seed}_{i}")
         hypothesis = ask(client, args.answer_model, ANSWER_PROMPT.format(
             memories=memories,
@@ -255,6 +304,7 @@ def run_seed(instances, args, client, seed):
             "search_secs": round(search_s, 4),
             **meta,
         })
+        save_checkpoint(path, args, results, tokens)
         done = len(results)
         acc = sum(r["correct"] for r in results) / done
         print(f"[seed {seed}] [{done}/{len(instances)}] {inst['question_id']}: "
@@ -470,6 +520,10 @@ def main():
     parser.add_argument("--validate-judge", action="store_true",
                         help="Adversarial judge audit instead of a benchmark run")
     parser.add_argument("--judge-seed", type=int, default=0)
+    parser.add_argument("--max-retries", type=int, default=5,
+                        help="Retries per request on rate limits, timeouts and 5xx errors")
+    parser.add_argument("--resume", action="store_true",
+                        help="Continue an interrupted run from the checkpoint next to --output")
     parser.add_argument("--output", default="results/telemem_longmemeval.json")
     args = parser.parse_args()
 
@@ -480,7 +534,9 @@ def main():
         args.limit = 0  # nothing to sample; report the run as the full file
     instances = select_subset(instances, args.limit, args.sample_seed)
 
-    client = OpenAI(base_url=args.answer_base_url, api_key=args.answer_api_key)
+    client = OpenAI(base_url=args.answer_base_url, api_key=args.answer_api_key,
+                    max_retries=args.max_retries)
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
 
     if args.validate_judge:
         payload = validate_judge(instances, args, client)
@@ -499,9 +555,12 @@ def main():
                   f"{summary['seeds'] * summary['n_per_seed']} prompts by --context-char-budget; "
                   "do not report this run as a full-context baseline.", file=sys.stderr)
 
-    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+    if not args.validate_judge:  # the final output now holds everything the checkpoints did
+        for seed in range(args.seeds):
+            if os.path.exists(checkpoint_path(args, seed)):
+                os.remove(checkpoint_path(args, seed))
 
     print("\n=== Summary ===")
     shown = ({k: v for k, v in payload.items() if k != "pairs"} if args.validate_judge

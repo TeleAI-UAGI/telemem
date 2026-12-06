@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - LongMemEval harness outputs record the dataset file's name and sha256 and the
   `--limit` sample used, so a result can be tied to the exact questions it covers.
+- LongMemEval harness checkpoints every answered question and continues an
+  interrupted run with `--resume`, so an API failure hours into a run no longer
+  loses it. `--max-retries` (default 5) sets how often a request is retried.
 
 ### Fixed
 - LongMemEval harness (`baselines/longmemeval/`), three defects found by checking
@@ -23,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     question (`pairs`) with a per-type breakdown.
   - `--limit N` took the first N questions, which are a single question type.
     It now draws a seeded sample stratified by type (`--sample-seed`).
+- LongMemEval harness no longer crashes when the model returns a reply with no
+  content; the answer is recorded as empty.
 
 ## [1.10.1] - 2026-10-23
 

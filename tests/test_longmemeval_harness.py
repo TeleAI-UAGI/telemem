@@ -8,8 +8,10 @@ marked by an `_abs` question_id suffix and clustered together).
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -192,6 +194,88 @@ class TestSelectSubset(unittest.TestCase):
                          {"limit": 10, "sample_seed": 7, "stratified_by": "question_type"})
         args.limit = 0
         self.assertIsNone(harness.summarize([[row]], args)["subset"])
+
+
+class AnswerClient:
+    """Answers every question with "Paris"; can fail on the Nth answer call."""
+
+    def __init__(self, fail_on_answer=None):
+        self.answer_calls = 0
+        self._fail_on = fail_on_answer
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, model, messages, temperature):
+        prompt = messages[0]["content"]
+        if "Gold answer:" in prompt:
+            content = "yes"
+        else:
+            self.answer_calls += 1
+            if self.answer_calls == self._fail_on:
+                raise RuntimeError("simulated API failure")
+            content = "Paris"
+        return SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=len(prompt), completion_tokens=1),
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        )
+
+
+class TestCheckpoint(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.instances = [
+            dict(inst(f"q{i}", "multi-session", "Paris"), question_date="2023/05/01",
+                 haystack_sessions=[[{"role": "user", "content": f"q{i} happened in Paris"}]])
+            for i in range(5)
+        ]
+
+    def args(self, name="out.json", **overrides):
+        base = dict(system="grep", output=os.path.join(self.tmp, name), resume=False,
+                    answer_model="m", judge_model=None, grep_char_budget=12_000,
+                    dataset_sha256="abc", limit=0, sample_seed=0)
+        return argparse.Namespace(**{**base, **overrides})
+
+    def interrupt(self, args):
+        """Run until the 4th question fails, leaving a 3-question checkpoint."""
+        with self.assertRaises(RuntimeError):
+            harness.run_seed(self.instances, args, AnswerClient(fail_on_answer=4), 0)
+        with open(harness.checkpoint_path(args, 0), encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["results"]), 3)
+
+    def test_resume_finishes_without_asking_again(self):
+        args = self.args()
+        self.interrupt(args)
+        args.resume = True
+        client = AnswerClient()
+        results, tokens = harness.run_seed(self.instances, args, client, 0)
+        self.assertEqual(client.answer_calls, 2)
+
+        clean_results, clean_tokens = harness.run_seed(
+            self.instances, self.args("clean.json"), AnswerClient(), 0)
+        self.assertEqual(dict(tokens), dict(clean_tokens))
+        strip = lambda rows: [{k: v for k, v in r.items() if not k.endswith("_secs")} for r in rows]  # noqa: E731
+        self.assertEqual(strip(results), strip(clean_results))
+
+    def test_without_resume_starts_over(self):
+        args = self.args()
+        self.interrupt(args)
+        client = AnswerClient()
+        results, _ = harness.run_seed(self.instances, args, client, 0)
+        self.assertEqual((client.answer_calls, len(results)), (5, 5))
+
+    def test_checkpoint_from_other_settings_is_refused(self):
+        args = self.args()
+        self.interrupt(args)
+        other = self.args(resume=True, answer_model="another-model")
+        with self.assertRaises(SystemExit) as caught:
+            harness.run_seed(self.instances, other, AnswerClient(), 0)
+        self.assertIn("answer_model", str(caught.exception))
+
+    def test_empty_reply_is_an_empty_answer(self):
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=lambda **kw: SimpleNamespace(
+                usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content=None))]))))
+        self.assertEqual(harness.ask(client, "m", "prompt", {}, "answer"), "")
 
 
 class TestProvenance(unittest.TestCase):

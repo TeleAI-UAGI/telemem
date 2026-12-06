@@ -77,6 +77,15 @@ has to accept both, and they would be counted against it.
   characters. The summary then reports `context_truncated_n`, and a run where it is above
   zero is not a full-context baseline.
 
+## Long runs
+
+Questions are answered one at a time, so 500 long prompts take hours. Each answered
+question is saved to a checkpoint next to `--output` (`<output>.seed<N>.partial.json`).
+If a run stops, repeat the same command with `--resume` and it continues from the next
+question; the checkpoints are removed once the final output is written. `--resume` refuses
+a checkpoint written with a different system, model, dataset file or sample. Transient
+API errors are retried `--max-retries` times (default 5) before the run stops.
+
 ## Caveats
 
 - The built-in judge is a simplified replication of LongMemEval's official evaluation.
