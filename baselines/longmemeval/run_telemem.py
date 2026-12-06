@@ -13,8 +13,9 @@ Charter (docs/evaluation.md), mechanized:
     wrong-but-topical answers (must fail) and reports both acceptance rates
   - cost/latency: ingestion wall-clock, search latency, token usage
 
-LongMemEval: https://github.com/xiaowu0162/LongMemEval (download
-longmemeval_s.json there).
+LongMemEval: https://github.com/xiaowu0162/LongMemEval (the current official
+release names the file longmemeval_s_cleaned.json; the examples below use the
+shorter longmemeval_s.json).
 
 Examples:
     # TeleMem, 5 seeds
@@ -36,6 +37,7 @@ scripts can grade for paper-grade numbers.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -142,13 +144,18 @@ def retrieve_telemem(inst, args, scope_suffix):
 
         hits = result.get("results", []) if isinstance(result, dict) else []
         lines = [f"- {h['memory']}" for h in hits[: args.top_k] if h.get("memory")]
-        return ("\n".join(lines) or "(no relevant memories found)", ingest_s, search_s)
+        return ("\n".join(lines) or "(no relevant memories found)", ingest_s, search_s, {})
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
 def retrieve_full_context(inst, args, _suffix):
-    """Entire history in the prompt (most recent kept if over budget)."""
+    """Entire history in the prompt.
+
+    Never truncated unless --context-char-budget is set; then the most recent
+    characters are kept and the instance is flagged, because a capped prompt is
+    no longer a full-context baseline.
+    """
     t0 = time.time()
     blocks = []
     for date, session in zip(inst.get("haystack_dates", []) or [""] * len(inst["haystack_sessions"]),
@@ -157,9 +164,11 @@ def retrieve_full_context(inst, args, _suffix):
         if turns:
             blocks.append((f"[Session {date}]\n" if date else "") + "\n".join(turns))
     text = "\n\n".join(blocks)
-    if len(text) > args.context_char_budget:
+    meta = {"context_chars": len(text), "context_truncated": False}
+    if args.context_char_budget and len(text) > args.context_char_budget:
         text = text[-args.context_char_budget:]
-    return (text, 0.0, time.time() - t0)
+        meta["context_truncated"] = True
+    return (text, 0.0, time.time() - t0, meta)
 
 
 def retrieve_grep(inst, args, _suffix):
@@ -188,7 +197,7 @@ def retrieve_grep(inst, args, _suffix):
         used += len(line)
     picked.sort()
     text = "\n".join(line for _, _, line in picked)
-    return (text or "(no matching turns found)", 0.0, time.time() - t0)
+    return (text or "(no matching turns found)", 0.0, time.time() - t0, {})
 
 
 RETRIEVERS = {
@@ -228,7 +237,7 @@ def run_seed(instances, args, client, seed):
     tokens = defaultdict(int)
     results = []
     for i, inst in enumerate(instances):
-        memories, ingest_s, search_s = retriever(inst, args, f"{seed}_{i}")
+        memories, ingest_s, search_s, meta = retriever(inst, args, f"{seed}_{i}")
         hypothesis = ask(client, args.answer_model, ANSWER_PROMPT.format(
             memories=memories,
             question_date=inst.get("question_date", "unknown"),
@@ -244,6 +253,7 @@ def run_seed(instances, args, client, seed):
             "correct": correct,
             "ingest_secs": round(ingest_s, 2),
             "search_secs": round(search_s, 4),
+            **meta,
         })
         done = len(results)
         acc = sum(r["correct"] for r in results) / done
@@ -252,41 +262,146 @@ def run_seed(instances, args, client, seed):
     return results, tokens
 
 
+def is_abstention(inst):
+    """LongMemEval marks abstention questions with an `_abs` question_id suffix."""
+    return str(inst.get("question_id", "")).endswith("_abs")
+
+
+def _norm_answer(answer):
+    return " ".join(str(answer).lower().split())
+
+
+def pick_donor(insts, idx):
+    """Next same-type instance whose answer is a genuine negative for insts[idx].
+
+    Two kinds of donor are skipped because a correct judge must ACCEPT them,
+    which would be counted against it: one whose answer equals the gold, and an
+    abstention donor for an abstention question (the judge prompt says any
+    abstention is correct there). Returns None if the type has no usable donor.
+    """
+    inst = insts[idx]
+    for step in range(1, len(insts)):
+        donor = insts[(idx + step) % len(insts)]
+        if _norm_answer(donor["answer"]) == _norm_answer(inst["answer"]):
+            continue
+        if is_abstention(inst) and is_abstention(donor):
+            continue
+        return donor
+    return None
+
+
+def _acceptance(pairs, key):
+    return sum(p[key] for p in pairs) / max(len(pairs), 1)
+
+
 def validate_judge(instances, args, client):
-    """Adversarial judge audit: gold answers must pass, shuffled answers must fail."""
+    """Adversarial judge audit: gold answers must pass, wrong-but-topical answers must fail.
+
+    Each question's wrong answer is borrowed from another question of the same
+    type (see pick_donor). Every pair's two verdicts are kept in the output, so
+    any acceptance can be traced to the question that caused it.
+    """
     rng = random.Random(args.judge_seed)
+    judge_model = args.judge_model or args.answer_model
     by_type = defaultdict(list)
     for inst in instances:
         by_type[inst.get("question_type", "unknown")].append(inst)
 
     tokens = defaultdict(int)
-    gold_pass = wrong_pass = n = 0
+    pairs, skipped = [], 0
     for qtype, insts in by_type.items():
-        if len(insts) < 2:
-            continue
-        shuffled = insts[1:] + insts[:1]  # wrong-but-topical: answer from same type
-        for inst, donor in zip(insts, shuffled):
-            gold_pass += judge(client, args.judge_model or args.answer_model,
-                               inst, str(inst["answer"]), tokens)
-            wrong_pass += judge(client, args.judge_model or args.answer_model,
-                                inst, str(donor["answer"]), tokens)
-            n += 1
-            if n % 20 == 0:
-                print(f"[judge audit] {n} pairs: gold acceptance={gold_pass/n:.3f}, "
-                      f"wrong acceptance={wrong_pass/n:.3f}")
+        for idx, inst in enumerate(insts):
+            donor = pick_donor(insts, idx)
+            if donor is None:
+                skipped += 1
+                continue
+            pairs.append({
+                "question_id": inst["question_id"],
+                "donor_question_id": donor["question_id"],
+                "question_type": qtype,
+                "abstention": is_abstention(inst),
+                "gold_accepted": judge(client, judge_model, inst, str(inst["answer"]), tokens),
+                "wrong_accepted": judge(client, judge_model, inst, str(donor["answer"]), tokens),
+            })
+            if len(pairs) % 20 == 0:
+                print(f"[judge audit] {len(pairs)} pairs: "
+                      f"gold acceptance={_acceptance(pairs, 'gold_accepted'):.3f}, "
+                      f"wrong acceptance={_acceptance(pairs, 'wrong_accepted'):.3f}")
+
+    n = len(pairs)
+    gold_rate = _acceptance(pairs, "gold_accepted")
+    wrong_rate = _acceptance(pairs, "wrong_accepted")
+    per_type = {}
+    for qtype in sorted(by_type):
+        sub = [p for p in pairs if p["question_type"] == qtype]
+        if sub:
+            per_type[qtype] = {
+                "n": len(sub),
+                "gold_acceptance": _acceptance(sub, "gold_accepted"),
+                "wrong_but_topical_acceptance": _acceptance(sub, "wrong_accepted"),
+            }
     summary = {
         "mode": "judge-validation",
-        "judge_model": args.judge_model or args.answer_model,
+        **provenance(args),
+        "judge_model": judge_model,
         "judge_prompt": JUDGE_PROMPT,
         "n_pairs": n,
-        "gold_acceptance": gold_pass / max(n, 1),
-        "wrong_but_topical_acceptance": wrong_pass / max(n, 1),
-        "verdict": ("USABLE" if n and gold_pass / n >= 0.95 and wrong_pass / n <= 0.05
+        "n_skipped_no_donor": skipped,
+        "gold_acceptance": gold_rate,
+        "wrong_but_topical_acceptance": wrong_rate,
+        "by_type": per_type,
+        "verdict": ("USABLE" if n and gold_rate >= 0.95 and wrong_rate <= 0.05
                     else "DO NOT TRUST JUDGED SCORES — see acceptance rates"),
         "tokens": dict(tokens),
+        "pairs": pairs,
     }
     _ = rng  # reserved for sampling subsets in future
     return summary
+
+
+def select_subset(instances, limit, seed):
+    """Stratified sample of `limit` instances, proportional by question_type.
+
+    LongMemEval files are grouped by type, so the first N instances are a single
+    type. Sampling within each type keeps a subset representative; file order is
+    preserved and the same (limit, seed) always picks the same questions.
+    """
+    if limit <= 0 or limit >= len(instances):
+        return instances
+    by_type = defaultdict(list)
+    for idx, inst in enumerate(instances):
+        by_type[inst.get("question_type", "unknown")].append(idx)
+
+    # Largest-remainder allocation of `limit` across types.
+    quotas = {t: limit * len(ix) / len(instances) for t, ix in by_type.items()}
+    alloc = {t: int(q) for t, q in quotas.items()}
+    leftover = limit - sum(alloc.values())
+    for t in sorted(quotas, key=lambda t: (alloc[t] - quotas[t], t))[:leftover]:
+        alloc[t] += 1
+
+    rng = random.Random(seed)
+    chosen = []
+    for t in sorted(by_type):
+        chosen.extend(rng.sample(by_type[t], alloc[t]))
+    return [instances[i] for i in sorted(chosen)]
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def provenance(args):
+    """Which questions a result covers: the dataset file, its hash, and any --limit sample."""
+    return {
+        "dataset": os.path.basename(args.data),
+        "dataset_sha256": getattr(args, "dataset_sha256", None),
+        "subset": ({"limit": args.limit, "sample_seed": args.sample_seed,
+                    "stratified_by": "question_type"} if args.limit else None),
+    }
 
 
 def summarize(all_seed_results, args):
@@ -307,9 +422,9 @@ def summarize(all_seed_results, args):
             "wilson_95": [round(lo, 4), round(hi, 4)],
         }
 
-    return {
+    summary = {
         "system": args.system,
-        "dataset": os.path.basename(args.data),
+        **provenance(args),
         "seeds": len(all_seed_results),
         "n_per_seed": len(all_seed_results[0]) if all_seed_results else 0,
         "accuracy_mean": round(acc_mean, 4),
@@ -327,6 +442,10 @@ def summarize(all_seed_results, args):
             "audit reported alongside."
         ),
     }
+    if args.system == "full-context":
+        # Prompts (across all seeds) whose history was capped by --context-char-budget.
+        summary["context_truncated_n"] = sum(1 for r in pooled if r.get("context_truncated"))
+    return summary
 
 
 def main():
@@ -340,9 +459,12 @@ def main():
     parser.add_argument("--judge-model", default=None, help="Defaults to the answer model")
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--seeds", type=int, default=1, help="Independent runs (charter: >=5 for headlines)")
-    parser.add_argument("--limit", type=int, default=0, help="First N instances only (0 = all)")
-    parser.add_argument("--context-char-budget", type=int, default=400_000,
-                        help="full-context: max characters of history (most recent kept)")
+    parser.add_argument("--limit", type=int, default=0,
+                        help="Stratified sample of N instances, proportional by question_type (0 = all)")
+    parser.add_argument("--sample-seed", type=int, default=0, help="Seed for the --limit sample")
+    parser.add_argument("--context-char-budget", type=int, default=0,
+                        help="full-context: cap history at N characters, most recent kept "
+                             "(0 = no cap; a capped run is reported as truncated)")
     parser.add_argument("--grep-char-budget", type=int, default=12_000,
                         help="grep: max characters of matched turns")
     parser.add_argument("--validate-judge", action="store_true",
@@ -353,8 +475,10 @@ def main():
 
     with open(args.data, "r", encoding="utf-8") as f:
         instances = json.load(f)
-    if args.limit:
-        instances = instances[: args.limit]
+    args.dataset_sha256 = file_sha256(args.data)
+    if args.limit <= 0 or args.limit >= len(instances):
+        args.limit = 0  # nothing to sample; report the run as the full file
+    instances = select_subset(instances, args.limit, args.sample_seed)
 
     client = OpenAI(base_url=args.answer_base_url, api_key=args.answer_api_key)
 
@@ -370,13 +494,19 @@ def main():
         summary = summarize(all_seed_results, args)
         summary["tokens"] = dict(all_tokens)
         payload = {"summary": summary, "results_by_seed": all_seed_results}
+        if summary.get("context_truncated_n"):
+            print(f"WARNING: history capped in {summary['context_truncated_n']} of "
+                  f"{summary['seeds'] * summary['n_per_seed']} prompts by --context-char-budget; "
+                  "do not report this run as a full-context baseline.", file=sys.stderr)
 
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
     print("\n=== Summary ===")
-    print(json.dumps(payload if args.validate_judge else payload["summary"], indent=2, ensure_ascii=False))
+    shown = ({k: v for k, v in payload.items() if k != "pairs"} if args.validate_judge
+             else payload["summary"])
+    print(json.dumps(shown, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

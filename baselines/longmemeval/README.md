@@ -14,15 +14,18 @@ leaderboard number but a *defensible* one.
 | ----------------- | --------- |
 | Baselines before architecture | `--system {telemem, full-context, grep}` — same answer model + prompt, different retrieval. If TeleMem doesn't beat both baselines, the table says so |
 | Hold the base model constant | One `--answer-model` for every system; numbers from other vendors' papers are never merged in |
-| Audited judge | Judge prompt published verbatim in `run_telemem.py`; `--validate-judge` feeds gold answers (must pass) and shuffled wrong-but-topical answers (must fail) and reports both acceptance rates |
+| Audited judge | Judge prompt published verbatim in `run_telemem.py`; `--validate-judge` feeds gold answers (must pass) and wrong-but-topical answers borrowed from another question of the same type (must fail), and reports both acceptance rates plus the two verdicts for every question |
 | Multi-seed | `--seeds N` (≥5 for headline claims) → mean ± std |
 | Noise-floor awareness | Per-type Wilson 95% intervals in every summary; the reporting note forbids claiming wins across overlapping intervals |
 | Cost/latency first-class | Ingestion wall-clock, search latency, and token usage in every run |
 
 ## Setup
 
-1. Download the dataset (e.g. `longmemeval_s.json`) per the
-   [official instructions](https://github.com/xiaowu0162/LongMemEval#dataset).
+1. Download the dataset per the
+   [official instructions](https://github.com/xiaowu0162/LongMemEval#dataset). The current
+   release names the file `longmemeval_s_cleaned.json`; the commands below use the shorter
+   `longmemeval_s.json`. Every output records the file's name and sha256, so results can be
+   tied to the exact file.
 2. `uv sync` at the repo root; have an OpenAI-compatible endpoint for the answer/judge model.
 
 ## Run
@@ -52,6 +55,27 @@ python run_telemem.py --data longmemeval_s.json --system telemem \
 `summary.accuracy_mean ± accuracy_std` across seeds; `accuracy_by_type_pooled` with
 Wilson 95% intervals and per-type `n`. Per the charter: single-seed numbers are
 preliminary, and a gap between two systems whose intervals overlap is noise, not a win.
+
+Every output also records `dataset`, `dataset_sha256` and `subset` (the `--limit` sample,
+or `null` for the full file).
+
+The judge audit writes `gold_acceptance` and `wrong_but_topical_acceptance` overall and
+`by_type`, and `pairs` lists both verdicts for every question, so any acceptance can be
+traced. A wrong answer is never borrowed from a question with the same answer, and an
+abstention question never gets another abstention as its wrong answer: a correct judge
+has to accept both, and they would be counted against it.
+
+## Subsets and context size
+
+- `--limit N` draws a sample stratified by question type. The dataset file is grouped by
+  type, so its first N questions are a single type. `--sample-seed` fixes the draw, and the
+  output lists every sampled `question_id`. Use the same `--limit` and `--sample-seed` for
+  every system you compare; subset numbers are preliminary.
+- `full-context` sends the whole history. LongMemEval-S histories run 460k–520k characters
+  (about 115k tokens), so the answer model needs a 128k-token context window.
+  `--context-char-budget N` caps the history for a smaller model, keeping the most recent
+  characters. The summary then reports `context_truncated_n`, and a run where it is above
+  zero is not a full-context baseline.
 
 ## Caveats
 

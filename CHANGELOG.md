@@ -3,6 +3,27 @@
 All notable changes to TeleMem are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- LongMemEval harness outputs record the dataset file's name and sha256 and the
+  `--limit` sample used, so a result can be tied to the exact questions it covers.
+
+### Fixed
+- LongMemEval harness (`baselines/longmemeval/`), three defects found by checking
+  it against the official `longmemeval_s_cleaned.json`:
+  - `--system full-context` truncated every LongMemEval-S history, because
+    `--context-char-budget` defaulted to 400,000 characters and the histories
+    are 461k–520k. The default is now no cap; a capped run reports
+    `context_truncated_n` and warns that it is not a full-context baseline.
+  - `--validate-judge` paired 25 abstention questions with another abstention
+    answer and 2 questions with an identical answer, so a judge that followed
+    the prompt exactly scored 5.4% wrong-acceptance against the 5% limit. Such
+    donors are now skipped, and the output lists both verdicts for every
+    question (`pairs`) with a per-type breakdown.
+  - `--limit N` took the first N questions, which are a single question type.
+    It now draws a seeded sample stratified by type (`--sample-seed`).
+
 ## [1.10.1] - 2026-10-23
 
 ### Security
