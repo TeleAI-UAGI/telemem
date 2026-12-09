@@ -28,6 +28,7 @@ MINIMAX_GLOBAL_BASE_URL = "https://api.minimax.io/v1"
 MINIMAX_CN_BASE_URL = "https://api.minimax.cn/v1"
 # Public OpenAI-compatible regional endpoints for the text models.
 MINIMAX_REGIONAL_URLS = [MINIMAX_GLOBAL_BASE_URL, MINIMAX_CN_BASE_URL]
+MINIMAX_MODEL_M4 = "MiniMax-M4"
 MINIMAX_MODEL_FLASH = "MiniMax-M3.1-Flash"
 MINIMAX_MODEL_M3 = "MiniMax-M3"
 MINIMAX_MODEL_M2_7 = "MiniMax-M2.7"
@@ -208,12 +209,12 @@ class TestMiniMaxModels(unittest.TestCase):
         from telemem.utils import load_config
 
         config = load_config(str(CONFIG_PATH))
-        self.assertEqual(config.llm.config["model"], MINIMAX_MODEL_FLASH)
+        self.assertEqual(config.llm.config["model"], MINIMAX_MODEL_M4)
 
     def test_saved_model_ids_are_preserved(self):
         from telemem.configs import TeleMemoryConfig
 
-        for model in (MINIMAX_MODEL_M3, MINIMAX_MODEL_M2_7,
+        for model in (MINIMAX_MODEL_FLASH, MINIMAX_MODEL_M3, MINIMAX_MODEL_M2_7,
                       MINIMAX_MODEL_M2_7_HS, "custom-model"):
             with self.subTest(model=model):
                 config = TeleMemoryConfig(llm={

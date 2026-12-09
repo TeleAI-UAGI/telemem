@@ -62,7 +62,7 @@ def test_preset_default_reaches_chat_completions(memory_factory, base_url):
     assert memory.llm.generate_response(messages) == "OK"
     url, payload = requests[-1]
     assert url == base_url + "/chat/completions"
-    assert payload["model"] == "MiniMax-M3.1-Flash"
+    assert payload["model"] == "MiniMax-M4"
     assert payload["messages"] == messages
     # Omission selects the API's adaptive thinking and max effort defaults.
     for field in ("thinking", "reasoning_effort", "service_tier", "reasoning_split",
@@ -79,6 +79,7 @@ def test_configured_effort_is_serialized(memory_factory, effort, base_url):
 
 
 @pytest.mark.parametrize("model,base_url", [
+    ("MiniMax-M3.1-Flash", REGIONAL_URLS[0]),
     ("MiniMax-M3", REGIONAL_URLS[0]),
     ("MiniMax-M2.7", "https://api.minimaxi.com/v1"),
     ("MiniMax-M2.7-highspeed", REGIONAL_URLS[0]),
