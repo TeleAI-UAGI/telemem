@@ -1,15 +1,16 @@
-# TeleMem configuration using MiniMax M3.1 Flash as the LLM provider
+# TeleMem configuration using MiniMax M4 as the LLM provider
 #
 # MiniMax provides an OpenAI-compatible API with regional endpoints:
 #   - Global: https://api.minimax.io/v1
 #   - China:  https://api.minimax.cn/v1
 # Get your API key at: https://platform.minimax.io (or https://platform.minimaxi.com)
 #
-# Current text models (both accept text/image/video input):
-#   - MiniMax-M3.1-Flash (default; 1,000,000 context; adaptive thinking only)
+# Current text models (all accept text/image/video input):
+#   - MiniMax-M4         (default; 1,000,000 context; adaptive thinking only)
+#   - MiniMax-M3.1-Flash (1,000,000 context; adaptive thinking only)
 #   - MiniMax-M3         (1,000,000 context; adaptive or disabled thinking)
-# Flash defaults to max reasoning effort when omitted. It does not accept
-# disabled thinking, reasoning_effort=none, service_tier or reasoning_split=false.
+# M4 and Flash default to max reasoning effort when omitted. Both reject
+# disabled thinking and reasoning_effort=none.
 # Explicit model IDs in existing/custom configs are passed through unchanged.
 #
 # Note: MiniMax does not offer a public embedding API.
@@ -18,11 +19,11 @@
 llm:
   provider: openai
   config:
-    model: MiniMax-M3.1-Flash  # alternative: MiniMax-M3
+    model: MiniMax-M4  # alternatives: MiniMax-M3.1-Flash, MiniMax-M3
     openai_base_url: https://api.minimax.io/v1  # use https://api.minimax.cn/v1 for the China endpoint
     api_key: your-minimax-api-key  # replace with your key or ${MINIMAX_API_KEY}
     is_reasoning_model: true  # Forward configured effort; omit the adapter's small default token cap
-    # reasoning_effort: max  # Flash: low, medium, high, xhigh or max (default); M3 ignores effort
+    # reasoning_effort: max  # M4 and Flash: low, medium, high, xhigh or max (default); M3 ignores effort
     temperature: 0.7  # Ignored by MiniMax-M3.1-Flash and MiniMax-M3 (fixed at 1)
 
 embedder:
