@@ -72,13 +72,21 @@ def test_preset_default_reaches_chat_completions(memory_factory, base_url):
 
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
 @pytest.mark.parametrize("base_url", REGIONAL_URLS)
-def test_configured_effort_is_serialized(memory_factory, effort, base_url):
-    memory, requests, _ = memory_factory(openai_base_url=base_url, reasoning_effort=effort)
+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4"])
+def test_configured_effort_is_serialized(memory_factory, model, effort, base_url):
+    memory, requests, _ = memory_factory(model=model, openai_base_url=base_url,
+                                         reasoning_effort=effort)
     memory.llm.generate_response([{"role": "user", "content": "Remember this."}])
-    assert requests[-1][1]["reasoning_effort"] == effort
+    payload = requests[-1][1]
+    assert (payload["model"], payload["reasoning_effort"]) == (model, effort)
+    # The preset's is_reasoning_model flag keeps mem0's token cap and temperature out.
+    for field in ("max_tokens", "temperature"):
+        assert field not in payload
 
 
 @pytest.mark.parametrize("model,base_url", [
+    ("MiniMax-M4", REGIONAL_URLS[0]),
+    ("MiniMax-M4", REGIONAL_URLS[1]),
     ("MiniMax-M3", REGIONAL_URLS[0]),
     ("MiniMax-M2.7", "https://api.minimaxi.com/v1"),
     ("MiniMax-M2.7-highspeed", REGIONAL_URLS[0]),
