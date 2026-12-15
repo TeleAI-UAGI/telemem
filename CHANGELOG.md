@@ -12,7 +12,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   interrupted run with `--resume`, so an API failure hours into a run no longer
   loses it. `--max-retries` (default 5) sets how often a request is retried.
 
+- LongMemEval harness outputs record `harness_revision` and the system's own
+  setting (`top_k`, `grep_char_budget` or `context_char_budget`). The revision is
+  now 2: results from before and after the fixes below must not be compared, and
+  `--resume` refuses a checkpoint from another revision.
+- LongMemEval harness reports `rounds_ingested`, `memories_stored` and
+  `ingest_errors` for every `--system telemem` question, so a run in which
+  TeleMem logged failed summarisation calls is visible in the output.
+
 ### Fixed
+- `add_batch()` raised `TypeError` whenever a flush had to merge similar memories
+  (two new ones, or a new one and a stored one, at or above
+  `similarity_threshold`): `_flush_buffer` passed a keyword argument that
+  `get_update_memory_prompt` did not have. Inside the batch the error was logged
+  and that flush was abandoned part-way; at the end of the batch it was raised to
+  the caller. The bug is in releases 1.3.0 through 1.10.1.
+- LongMemEval harness, `--system telemem`: each session was passed to `add()` as
+  one call, which stores a single memory about the session's last message. Of the
+  896 evidence turns in LongMemEval-S, 13 are the last message of their session.
+  The harness now ingests every round through `add_batch()`, uses a scope name
+  that is a speaker in the transcript, and stores and shows the session date.
+- LongMemEval harness, `--system grep`: the session date was not shown (it was for
+  `full-context`), and selection stopped at the first turn that did not fit
+  `--grep-char-budget`, which left 8 questions with no context at the default
+  budget. Turns are now grouped under their session date and a turn that does not
+  fit is skipped.
+- LongMemEval harness: the answer prompt shared by all systems called the context
+  "most relevant first", which is true for `telemem` and not for the two
+  chronological baselines. The label is removed.
 - LongMemEval harness (`baselines/longmemeval/`), three defects found by checking
   it against the official `longmemeval_s_cleaned.json`:
   - `--system full-context` truncated every LongMemEval-S history, because

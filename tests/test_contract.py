@@ -210,6 +210,27 @@ def test_add_batch_creates_character_and_events_scopes():
     assert result["results"], "expected flushed memories from both scopes"
 
 
+def test_add_batch_merges_similar_memories():
+    """Two rounds that yield the same summary go through the LLM merge and are
+    stored once. This is the flush path taken whenever memories cluster; it
+    raised TypeError (misspelled keyword argument) in v1.3.0 to v1.10.1."""
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    result = mem.add_batch(
+        [
+            [{"role": "user", "content": "I take metro line 2 to work."}],
+            [{"role": "user", "content": "As I said, I take metro line 2 to work."}],
+        ],
+        run_id="r1",
+    )
+    merges = [c for c in llm.calls if c["response_format"]]
+    assert len(merges) == 1
+    assert "小明说他每天坐地铁二号线上班" in merges[0]["messages"][1]["content"]
+    assert [c["data"] for c in mem.created] == ["小明每天坐地铁二号线上班"]
+    assert len(result["results"]) == 1
+    assert mem.memory_buffer == {"r1_events": []}
+
+
 # ---------------------------------------------------------------- search()
 
 

@@ -126,7 +126,7 @@ def get_person_prompt(parsed_messages, context_messages, target_character):
 '''.strip()
     return system_prompt, user_prompt
 
-def get_update_memory_prompt(new_mem_text, similary_mem_text):
+def get_update_memory_prompt(new_mem_text, similar_mem_text):
     system_prompt = "你是一个专业的记忆整理助手，负责对记忆进行增删操作。"
     user_prompt = f'''
 你将收到一组**已有记忆**和一条或几条**新记忆**。请根据以下规则进行处理：
@@ -143,7 +143,7 @@ def get_update_memory_prompt(new_mem_text, similary_mem_text):
 }}
 
 相似记忆片段：
-{similary_mem_text}
+{similar_mem_text}
 
 新记忆片段：
 {new_mem_text}
