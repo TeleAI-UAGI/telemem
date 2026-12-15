@@ -207,7 +207,7 @@ Memory capability was assessed via QA benchmarks, e.g.:
     | Long-Context LLM (Slow and Expensive)                     | 84.92      |
 -->
 
-**How the TeleMem number was produced.** It comes from the research pipeline in [`baselines/telemem/`](baselines/telemem) (`telemem_legacy.py`). The `telemem` package follows the same ingestion design: a summary for every dialogue round with three rounds of context, per-character and shared event memories, and LLM merging of similar memories. It retrieves by vector search and does not include that pipeline's graph-based retrieval (`online_query`). This repository does not yet include a ZH-4O run through the package.
+**How the TeleMem number was produced.** It comes from the research pipeline in [`baselines/telemem/`](baselines/telemem) (`telemem_legacy.py`). The `telemem` package shares that pipeline's ingestion design but not its graph-based retrieval; the [evaluation principles](https://teleai-uagi.github.io/telemem/evaluation/#scope-and-status) list the differences.
 
 ---
 
