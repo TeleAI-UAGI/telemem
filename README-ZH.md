@@ -71,6 +71,7 @@ TeleMem的终极目标是令智能体 _积后见之明（hindsight）、致深�
 
 ## 📢 最新动态
 
+- **[2026-12-15] 🎉 TeleMem [v1.11.0](https://github.com/TeleAI-UAGI/telemem/releases/tag/v1.11.0)：`add()` 现在会写入对话中的每一轮，此前的版本每次调用只生成一条记忆。每条摘要覆盖完整的一轮对话（用户发言及其后的回复）。迁移说明见 [更新日志](CHANGELOG.md)。**
 - **[2026-08-15] 🎉 TeleMem [v1.10.0](https://github.com/TeleAI-UAGI/telemem/releases/tag/v1.10.0) 新增对 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的原生支持：通过可选的 Cordis/MCP 补丁使用 `uvx` 启动 TeleMem，将全部 8 个记忆工具注册为 `mcp__telemem__*`，并安全传递 provider 配置。详见 [MCP 服务器文档](docs/MCP.md#deepseek-harness)。**
 - **[2026-08-06] 🎉 TeleMem [v1.9.0](https://github.com/TeleAI-UAGI/telemem/releases/tag/v1.9.0) 全面对齐最新 MCP 标准：迁移至官方 [MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk)（2026-07-28 规范）——全部 8 个工具均声明标题、行为注解与结构化输出，同时保持对旧版 MCP 客户端的兼容。详见 [MCP 服务器文档](docs/MCP.md)。**
 - **[2026-07-11] 🎉 TeleMem [v1.8.0](https://github.com/TeleAI-UAGI/telemem/releases/tag/v1.8.0) 发布——"承诺即契约"版本：修复角色记忆提取、完整支持 `infer=False`/`prompt`/`memory_type`、新增离线契约测试套件、默认关闭遥测，并附带[多 NPC 示例](examples/multi_npc.py)！**
