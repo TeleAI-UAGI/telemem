@@ -3,7 +3,7 @@
 All notable changes to TeleMem are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.10.2] - 2026-12-15
 
 ### Added
 - LongMemEval harness outputs record the dataset file's name and sha256 and the
@@ -11,7 +11,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - LongMemEval harness checkpoints every answered question and continues an
   interrupted run with `--resume`, so an API failure hours into a run no longer
   loses it. `--max-retries` (default 5) sets how often a request is retried.
-
 - LongMemEval harness outputs record `harness_revision` and the system's own
   setting (`top_k`, `grep_char_budget` or `context_char_budget`). The revision is
   now 2: results from before and after the fixes below must not be compared, and
@@ -33,6 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `get_update_memory_prompt` did not have. Inside the batch the error was logged
   and that flush was abandoned part-way; at the end of the batch it was raised to
   the caller. The bug is in releases 1.3.0 through 1.10.1.
+- The test suite in the sdist failed at collection, because two test modules
+  need the LongMemEval harness in `baselines/`, which the sdist does not ship.
+  They are skipped there.
 - LongMemEval harness, `--system telemem`: each session was passed to `add()` as
   one call, which stores a single memory about the session's last message. Of the
   896 evidence turns in LongMemEval-S, 13 are the last message of their session.

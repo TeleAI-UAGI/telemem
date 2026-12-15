@@ -10,6 +10,12 @@ import os
 
 collect_ignore = []
 
+# The LongMemEval harness lives in baselines/, which the sdist does not ship.
+_HARNESS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "baselines", "longmemeval")
+if not os.path.isdir(_HARNESS):
+    collect_ignore += ["test_eval_stats.py", "test_longmemeval_harness.py"]
+
 if not os.getenv("TELEMEM_RUN_API_TESTS"):
     # test_telemem.py exercises add/search against a live LLM endpoint;
     # test_minimax.py's integration classes need MINIMAX_API_KEY.
