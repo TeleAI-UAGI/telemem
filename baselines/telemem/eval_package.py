@@ -17,13 +17,25 @@ Usage (from this directory, with the endpoints of config.yaml running):
 
     python eval_package.py                  # all 28 conversations
     python eval_package.py --limit 2        # a quick check on the first two
-    python eval_package.py --skip-ingest    # answer again from the existing store
+    python eval_package.py --workers 4      # four conversations at a time
+    python eval_package.py --skip-ingest    # answer again from the existing stores
+
+With a hosted OpenAI-compatible endpoint, give the config's LLM and embedder
+`api_key: ${OPENAI_API_KEY}` and add
+`--answer-base-url ... --answer-model ... --answer-api-key-env OPENAI_API_KEY
+--answer-extra-body '{}'` (the default extra body is a vLLM flag).
+
+Each conversation gets a store of its own, as in the research pipeline. mem0's
+FAISS store rewrites the whole index on every insert and filters a search only
+after taking the nearest neighbours, so one store for all 28 conversations would
+be slow and would retrieve less than it was asked for.
 
 A run can be repeated after an interruption: finished conversations are skipped
-and an unfinished one is ingested again from the start.
+and an unfinished one is ingested again from the start. --redo-errors ingests
+again the conversations in which TeleMem logged errors.
 
-The script imports whichever `telemem` is installed and uses only add_batch(),
-search() and delete_all(). To compare package versions, run it once per
+The script imports whichever `telemem` is installed and uses only add_batch()
+and search(). To compare package versions, run it once per
 environment with a different --workdir: for example an environment with
 `pip install telemem==1.10.2`, and one with this checkout installed
 (`uv sync`, or `pip install -e .` at the repository root).
@@ -33,8 +45,10 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from openai import OpenAI
@@ -113,15 +127,38 @@ def round_chunks(rounds, context_rounds=CONTEXT_ROUNDS):
 #                          Memory: ingest / retrieve                          #
 # --------------------------------------------------------------------------- #
 
-def build_memory(config_path, workdir):
-    """The package's Memory with the LLM and embedder of the config and its own store."""
+def build_memory(config_path, store_dir):
+    """The package's Memory with the LLM and embedder of the config and a store in `store_dir`."""
     import telemem
     from telemem.utils import load_config
 
     config = load_config(str(config_path))
-    config.vector_store.config.path = os.path.join(workdir, "db", "faiss_db")
-    config.history_db_path = os.path.join(workdir, "db", "history.db")
+    config.vector_store.config.path = os.path.join(store_dir, "faiss_db")
+    config.history_db_path = os.path.join(store_dir, "history.db")
     return telemem.Memory(config=config)
+
+
+class StoreFactory:
+    """Opens the store of one conversation; `fresh` empties it first."""
+
+    def __init__(self, config_path, workdir):
+        self.config_path, self.workdir = config_path, workdir
+
+    def __call__(self, sample_id, fresh=False):
+        store_dir = os.path.join(self.workdir, "db", sample_id)
+        if fresh:  # anything in it is from an interrupted run
+            shutil.rmtree(store_dir, ignore_errors=True)
+        os.makedirs(store_dir, exist_ok=True)
+        return build_memory(self.config_path, store_dir)
+
+
+class ClientFactory:
+    def __init__(self, args):
+        key = os.getenv(args.answer_api_key_env, "") if args.answer_api_key_env else args.answer_api_key
+        self.kwargs = dict(base_url=args.answer_base_url, api_key=key or "EMPTY", max_retries=5)
+
+    def __call__(self):
+        return OpenAI(**self.kwargs)
 
 
 def speakers(item):
@@ -140,7 +177,7 @@ class _ErrorCounter(logging.Handler):
 
 
 def ingest(memory, item):
-    """One conversation into its own run_id: a profile per speaker plus shared events."""
+    """One conversation: a profile per speaker plus shared events, under its own run_id."""
     chunks = round_chunks(research_rounds(dialogue_messages(item["conversation"])))
     errors = _ErrorCounter()
     telemem_log = logging.getLogger("telemem")
@@ -165,14 +202,22 @@ def retrieve(memory, item, question, top_k):
 #                          Answer / score                                     #
 # --------------------------------------------------------------------------- #
 
-def answer(client, model, memories, question):
-    response = client.chat.completions.create(
+# What EvalModel sends to its vLLM server; pass --answer-extra-body '{}' to a hosted endpoint.
+RESEARCH_EXTRA_BODY = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def answer(client, model, memories, question, extra_body=None):
+    request = dict(
         model=model,
         messages=[{"role": "system",
                    "content": ANSWER_PROMPT.format(memories=memories, question=question)}],
         temperature=0.0,
-        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )
+    if extra_body is None:
+        extra_body = RESEARCH_EXTRA_BODY
+    if extra_body:
+        request["extra_body"] = extra_body
+    response = client.chat.completions.create(**request)
     return response.choices[0].message.content or ""
 
 
@@ -206,7 +251,40 @@ def _save(path, payload):
     os.replace(tmp, path)
 
 
-def run(args, memory, client):
+def process_conversation(args, idx, item, ingest_it, open_memory, make_client):
+    """Ingest one conversation if asked to, then answer its questions."""
+    memory = open_memory(item["sample_id"], fresh=ingest_it)
+    stats = ingest(memory, item) if ingest_it else None
+    client = make_client()
+    rows = []
+    for qa in item["qa"]:
+        question = (qa.get("question") or "").strip()
+        if not question:
+            continue
+        t0 = time.time()
+        memories = retrieve(memory, item, question, args.top_k)
+        t1 = time.time()
+        response = answer(client, args.answer_model, memories, question, args.answer_extra_body)
+        rows.append({
+            "sample_id": item["sample_id"], "question": question, "answer": qa.get("answer", ""),
+            "category": qa.get("category", -1), "evidence": qa.get("evidence", []),
+            "response": response, "memories": memories,
+            "memory_time": t1 - t0, "response_time": time.time() - t1,
+        })
+    return idx, stats, rows
+
+
+def _in_worker(job):
+    """Process-pool entry point: the real store and answer client."""
+    args, idx, item, ingest_it = job
+    os.environ.setdefault("TQDM_DISABLE", "1")
+    return process_conversation(args, idx, item, ingest_it,
+                                StoreFactory(args.config, args.workdir), ClientFactory(args))
+
+
+def run(args, open_memory=None, make_client=None):
+    """Run the benchmark. `open_memory` and `make_client` replace the real store and
+    answer client in tests; with them the conversations are processed in this process."""
     import telemem
     import telemem.utils
 
@@ -226,44 +304,46 @@ def run(args, memory, client):
         top_k=args.top_k, answer_model=args.answer_model, data=os.path.basename(args.data),
     )
 
-    if not args.skip_ingest:
-        for item in data:
-            sample_id = item["sample_id"]
-            if sample_id in state["ingested"]:
-                continue
-            # Anything already stored for this conversation is from an interrupted run.
-            memory.delete_all(run_id=sample_id)
-            state["ingested"][sample_id] = ingest(memory, item)
-            _save(run_path, state)
-            print(f"[ingest] {sample_id}: {state['ingested'][sample_id]}")
+    def needs_ingest(sample_id):
+        if args.skip_ingest:
+            return False
+        done = state["ingested"].get(sample_id)
+        return done is None or (args.redo_errors and done.get("ingest_errors", 0) > 0)
+
+    jobs = [(args, idx, item, needs_ingest(item["sample_id"])) for idx, item in enumerate(data)]
+    in_process = open_memory is not None or make_client is not None or args.workers <= 1
+    if in_process:
+        open_memory = open_memory or StoreFactory(args.config, args.workdir)
+        make_client = make_client or ClientFactory(args)
+        finished = (process_conversation(*job, open_memory, make_client) for job in jobs)
+        pool = None
+    else:
+        pool = ProcessPoolExecutor(max_workers=args.workers)
+        finished = (f.result() for f in as_completed([pool.submit(_in_worker, job) for job in jobs]))
 
     results = {}
-    for idx, item in enumerate(data):
-        rows = []
-        for qa in item["qa"]:
-            question = (qa.get("question") or "").strip()
-            if not question:
-                continue
-            t0 = time.time()
-            memories = retrieve(memory, item, question, args.top_k)
-            t1 = time.time()
-            response = answer(client, args.answer_model, memories, question)
-            rows.append({
-                "sample_id": item["sample_id"], "question": question, "answer": qa.get("answer", ""),
-                "category": qa.get("category", -1), "evidence": qa.get("evidence", []),
-                "response": response, "memories": memories,
-                "memory_time": t1 - t0, "response_time": time.time() - t1,
-            })
-        results[str(idx)] = rows
-        _save(result_path, results)  # same layout as eval.py's result/result.json
-        print(f"[answer] {item['sample_id']}: {score({idx: rows})}")
+    try:
+        for idx, stats, rows in finished:
+            sample_id = data[idx]["sample_id"]
+            if stats is not None:
+                state["ingested"][sample_id] = stats
+                _save(run_path, state)
+                print(f"[ingest] {sample_id}: {stats}", flush=True)
+            results[idx] = rows
+            # Same layout as eval.py's result/result.json: conversation index -> rows.
+            _save(result_path, {str(i): results[i] for i in sorted(results)})
+            print(f"[answer] {sample_id}: {score({idx: rows})}", flush=True)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     state["score"] = score(results)
     state["ingest_errors_n"] = sum(v.get("ingest_errors", 0) for v in state["ingested"].values())
     _save(run_path, state)
     if state["ingest_errors_n"]:
         print(f"WARNING: TeleMem logged {state['ingest_errors_n']} errors while ingesting; "
-              "each one can mean a round with no memory.", file=sys.stderr)
+              "each one can mean a round with no memory. --redo-errors ingests those "
+              "conversations again.", file=sys.stderr)
     return state
 
 
@@ -273,22 +353,29 @@ def main():
     parser.add_argument("--config", default=str(HERE / "config.yaml"),
                         help="TeleMem config: the LLM and embedder to use (default: config.yaml here)")
     parser.add_argument("--workdir", default="runs/package",
-                        help="Store, result.json and run.json go here; use one per package version")
+                        help="Stores, result.json and run.json go here; use one per package version")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="Conversations processed at a time, each in its own process")
     parser.add_argument("--top-k", type=int, default=15,
                         help="Memories per question. The Tech Report reads the top 5 from each of its "
                              "three stores; search() ranks the three scopes together, so 15 is the "
                              "same budget (eval.py passes 10 seeds to its graph retrieval)")
     parser.add_argument("--limit", type=int, default=0, help="Only the first N conversations (0 = all)")
-    parser.add_argument("--skip-ingest", action="store_true", help="Answer from the store already in --workdir")
+    parser.add_argument("--skip-ingest", action="store_true", help="Answer from the stores already in --workdir")
+    parser.add_argument("--redo-errors", action="store_true",
+                        help="Ingest again the conversations in which TeleMem logged errors")
     parser.add_argument("--answer-base-url", default="http://localhost:8081/v1")
     parser.add_argument("--answer-model", default="qwen3-8b")
     parser.add_argument("--answer-api-key", default="EMPTY")
+    parser.add_argument("--answer-api-key-env", default=None,
+                        help="Read the answer endpoint's key from this environment variable instead")
+    parser.add_argument("--answer-extra-body", type=json.loads, default=None,
+                        help="JSON sent with each answer request (default: the vLLM flag eval.py sends; "
+                             "'{}' for none)")
     args = parser.parse_args()
 
-    os.environ.setdefault("TQDM_DISABLE", "1")  # one progress bar per conversation is enough noise
-    memory = build_memory(args.config, args.workdir)
-    client = OpenAI(base_url=args.answer_base_url, api_key=args.answer_api_key)
-    state = run(args, memory, client)
+    os.environ.setdefault("TQDM_DISABLE", "1")  # TeleMem draws a progress bar per conversation
+    state = run(args)
     print(json.dumps({k: v for k, v in state.items() if k != "ingested"}, ensure_ascii=False, indent=2))
 
 

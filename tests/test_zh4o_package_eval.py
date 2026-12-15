@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 BASELINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "baselines", "telemem")
@@ -37,8 +38,13 @@ TALK = (("甲", "我养了一只猫"), ("乙", "它叫什么"), ("甲", "叫年�
 
 class StubMemory:
     def __init__(self, errors_per_batch=0):
-        self.batches, self.searches, self.deleted = [], [], []
+        self.batches, self.searches, self.opened = [], [], []
         self._errors = errors_per_batch
+
+    def open(self, sample_id, fresh=False):
+        """Stands in for StoreFactory: every conversation gets this same stub."""
+        self.opened.append((sample_id, fresh))
+        return self
 
     def add_batch(self, chunks, *, user_id=None, run_id=None):
         self.batches.append({"chunks": chunks, "user_id": user_id, "run_id": run_id})
@@ -51,8 +57,6 @@ class StubMemory:
         return {"results": [{"memory": "年糕是甲的猫"}, {"memory": ""}, {"memory": "乙夸了名字"},
                             {"memory": "超出 top_k"}]}
 
-    def delete_all(self, run_id=None):
-        self.deleted.append(run_id)
 
 
 class StubClient:
@@ -132,6 +136,13 @@ class TestAnswerAndScore(unittest.TestCase):
                         '{"role": "system", "content": answer_prompt}'):
             self.assertIn(setting, research)
 
+    def test_extra_body_can_be_dropped_for_a_hosted_endpoint(self):
+        client = StubClient()
+        ev.answer(client, "m", "材料", "问题", extra_body={})
+        ev.answer(client, "m", "材料", "问题", extra_body={"reasoning_effort": "none"})
+        self.assertNotIn("extra_body", client.requests[0])
+        self.assertEqual(client.requests[1]["extra_body"], {"reasoning_effort": "none"})
+
     def test_score_counts_as_eval_score_does(self):
         rows = [{"answer": "A", "response": "<eoe>A"}, {"answer": "b", "response": "<eoe>B"},
                 {"answer": "C", "response": "<eoe>D"}, {"answer": "A", "response": ""}]
@@ -152,8 +163,13 @@ class TestRun(unittest.TestCase):
 
     def args(self, **overrides):
         base = dict(data=self.data_path, workdir=os.path.join(self.tmp, "run"), top_k=10, limit=0,
-                    skip_ingest=False, answer_model="qwen3-8b")
+                    skip_ingest=False, redo_errors=False, workers=1, answer_model="qwen3-8b",
+                    answer_extra_body=None)
         return argparse.Namespace(**{**base, **overrides})
+
+    def run_with(self, memory, client=None, **overrides):
+        client = client or StubClient()
+        return ev.run(self.args(**overrides), open_memory=memory.open, make_client=lambda: client)
 
     def read(self, name):
         with open(os.path.join(self.tmp, "run", name), encoding="utf-8") as f:
@@ -162,7 +178,7 @@ class TestRun(unittest.TestCase):
     def test_result_has_the_research_evals_layout_and_a_score(self):
         import telemem
         memory = StubMemory()
-        state = ev.run(self.args(), memory, StubClient("<eoe>A"))
+        state = self.run_with(memory, StubClient("<eoe>A"))
         result = self.read("result.json")
         self.assertEqual(list(result), ["0", "1"])
         self.assertEqual([len(rows) for rows in result.values()], [1, 1])  # the blank question is skipped
@@ -173,24 +189,62 @@ class TestRun(unittest.TestCase):
                          (telemem.__version__, "round"))
         self.assertEqual([b["run_id"] for b in memory.batches], ["zh4o-1", "zh4o-2"])
 
+    def test_each_conversation_gets_its_own_emptied_store(self):
+        memory = StubMemory()
+        self.run_with(memory)
+        self.assertEqual(memory.opened, [("zh4o-1", True), ("zh4o-2", True)])
+        factory = ev.StoreFactory("config.yaml", os.path.join(self.tmp, "stores"))
+        leftover = os.path.join(self.tmp, "stores", "db", "zh4o-1", "left-by-an-interrupted-run")
+        os.makedirs(leftover)
+        with mock.patch.object(ev, "build_memory", side_effect=lambda config, store: store) as build:
+            store = factory("zh4o-1", fresh=True)
+            other = factory("zh4o-2")
+        self.assertFalse(os.path.exists(leftover))
+        self.assertNotEqual(store, other)
+        self.assertEqual(build.call_count, 2)
+
     def test_a_second_run_does_not_ingest_again(self):
-        ev.run(self.args(), StubMemory(), StubClient())
+        self.run_with(StubMemory())
         again = StubMemory()
-        ev.run(self.args(), again, StubClient())
-        self.assertEqual((again.batches, again.deleted), ([], []))
+        self.run_with(again)
+        self.assertEqual(again.batches, [])
+        self.assertEqual(again.opened, [("zh4o-1", False), ("zh4o-2", False)])
         self.assertEqual(len(again.searches), 2)
 
-    def test_an_interrupted_conversation_is_cleared_and_ingested_again(self):
-        ev.run(self.args(limit=1), StubMemory(), StubClient())  # only zh4o-1 is marked done
+    def test_an_interrupted_conversation_is_emptied_and_ingested_again(self):
+        self.run_with(StubMemory(), limit=1)  # only zh4o-1 is marked done
         memory = StubMemory()
-        ev.run(self.args(), memory, StubClient())
-        self.assertEqual(memory.deleted, ["zh4o-2"])
+        self.run_with(memory)
+        self.assertEqual(memory.opened, [("zh4o-1", False), ("zh4o-2", True)])
         self.assertEqual([b["run_id"] for b in memory.batches], ["zh4o-2"])
+
+    def test_redo_errors_ingests_only_the_conversations_that_logged_errors(self):
+        log = logging.getLogger("telemem")
+        log.propagate, propagate = False, log.propagate
+        self.addCleanup(setattr, log, "propagate", propagate)
+        state = self.run_with(StubMemory(errors_per_batch=1), limit=1)
+        self.assertEqual(state["ingest_errors_n"], 1)
+        memory = StubMemory()
+        state = self.run_with(memory, redo_errors=True)
+        self.assertEqual(memory.opened, [("zh4o-1", True), ("zh4o-2", True)])
+        self.assertEqual(state["ingest_errors_n"], 0)
+        untouched = StubMemory()
+        self.run_with(untouched, redo_errors=True)
+        self.assertEqual(untouched.batches, [])
 
     def test_skip_ingest_only_answers(self):
         memory = StubMemory()
-        ev.run(self.args(skip_ingest=True), memory, StubClient())
-        self.assertEqual((memory.batches, memory.deleted), ([], []))
+        self.run_with(memory, skip_ingest=True)
+        self.assertEqual(memory.batches, [])
+        self.assertEqual(memory.opened, [("zh4o-1", False), ("zh4o-2", False)])
+
+    def test_answer_key_is_read_from_the_named_variable_only(self):
+        args = argparse.Namespace(answer_base_url="http://localhost:8081/v1", answer_api_key="EMPTY",
+                                  answer_api_key_env=None)
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "from-the-environment"}):
+            self.assertEqual(ev.ClientFactory(args).kwargs["api_key"], "EMPTY")
+            args.answer_api_key_env = "OPENAI_API_KEY"
+            self.assertEqual(ev.ClientFactory(args).kwargs["api_key"], "from-the-environment")
 
 
 if __name__ == "__main__":
