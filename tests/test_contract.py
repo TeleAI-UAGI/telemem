@@ -7,12 +7,14 @@ CI without needing an API key.
 
 import json
 import os
+import re
 
 import numpy as np
 import pytest
 
 from telemem import TeleMemory
 from telemem.mem0 import Mem0ValidationError
+from telemem.utils import chunk_with_context, split_rounds
 
 
 DEFAULT_SUMMARY = "这段内容的摘要是：\n[小明说他每天坐地铁二号线上班。]"
@@ -96,6 +98,95 @@ def test_character_prompt_receives_parsed_dialogue():
     assert "Jordan" in extraction_user_prompt
 
 
+def _msgs(*roles):
+    return [{"role": role, "content": f"{role} line {i}"} for i, role in enumerate(roles)]
+
+
+def _extraction_blocks(llm):
+    """(round being summarised, context) of every extraction call, in call order."""
+    blocks = []
+    for call in llm.calls:
+        if call["response_format"] is None:  # merge calls ask for JSON
+            text = call["messages"][1]["content"]
+            turn, context = re.findall(r"(?:本轮对话|需要你总结的对话|上下文|若干轮对话)\{(.*?)\}", text, re.S)[:2]
+            blocks.append((turn.strip().splitlines(), context.strip().splitlines()))
+    return blocks
+
+
+def test_split_rounds_keeps_every_message():
+    for roles in (("user", "assistant") * 3, ("assistant", "user", "assistant"),
+                  ("user", "assistant", "user"), ("user",), ("assistant",),
+                  ("system", "user", "assistant"), ("user", "user", "assistant", "assistant")):
+        messages = _msgs(*roles)
+        assert [m for r in split_rounds(messages) for m in r] == messages, roles
+    assert split_rounds([]) == []
+
+
+def test_split_rounds_boundaries():
+    def shape(*roles):
+        return [[m["role"] for m in r] for r in split_rounds(_msgs(*roles))]
+
+    assert shape("user", "assistant", "user", "assistant") == [["user", "assistant"]] * 2
+    # consecutive user messages are one turn; several replies stay with it
+    assert shape("user", "user", "assistant", "assistant", "user") == [
+        ["user", "user", "assistant", "assistant"], ["user"]]
+    # a system prompt is never a round of its own
+    assert shape("system", "user", "assistant") == [["system", "user", "assistant"]]
+    # an assistant message that opens the dialogue is
+    assert shape("assistant", "user", "assistant") == [["assistant"], ["user", "assistant"]]
+
+
+def test_chunk_with_context_ends_each_chunk_with_its_round():
+    messages = _msgs(*("user", "assistant") * 5)
+    chunks = chunk_with_context(messages, window_size=3)
+    assert [c[-2:] for c in chunks] == [messages[i:i + 2] for i in range(0, 10, 2)]
+    assert [len(c) for c in chunks] == [2, 4, 6, 8, 8]
+    # an unpaired last message is kept (it used to be dropped)
+    assert chunk_with_context(_msgs("user", "assistant", "user"))[-1][-1]["content"] == "user line 2"
+
+
+def test_add_summarises_the_whole_round():
+    """The user's message is part of what gets summarised, not only context for
+    the assistant's reply."""
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    mem.add(_msgs("user", "assistant"), user_id="u")
+    assert _extraction_blocks(llm) == [(["user: user line 0", "assistant: assistant line 1"], [])]
+
+
+def test_add_ingests_every_round_with_three_rounds_of_context():
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    result = mem.add(_msgs(*("user", "assistant") * 5), user_id="u")
+    blocks = _extraction_blocks(llm)
+    assert [turn for turn, _ in blocks] == [
+        [f"user: user line {i}", f"assistant: assistant line {i + 1}"] for i in range(0, 10, 2)]
+    assert [len(context) for _, context in blocks] == [0, 2, 4, 6, 6]
+    assert blocks[4][1][0] == "user: user line 2"  # round 1 has left the window
+    assert len(result["results"]) == 5
+
+
+def test_add_of_a_single_round_makes_one_summary_and_one_merge_call():
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    mem.add(_msgs("user", "assistant"), user_id="u")
+    assert [c["response_format"] is None for c in llm.calls] == [True, False]
+
+
+def test_add_does_not_summarise_a_system_prompt_on_its_own():
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    mem.add(_msgs("system", "user", "assistant"), user_id="u")
+    assert len(_extraction_blocks(llm)) == 1
+
+
+def test_add_of_nothing_calls_no_llm():
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    assert mem.add([], user_id="u") == {"results": []}
+    assert llm.calls == []
+
+
 def test_add_requires_a_scope_id():
     mem = make_memory()
     with pytest.raises(Mem0ValidationError):
@@ -149,6 +240,15 @@ def test_prompt_override_becomes_system_prompt():
     extraction = llm.calls[0]["messages"]
     assert extraction[0]["content"] == "EXTRACT FACTS AS A JSON LIST"
     assert "hello there" in extraction[1]["content"]
+
+
+def test_prompt_override_receives_each_round_with_its_context():
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    mem.add(_msgs("user", "assistant", "user", "assistant"), user_id="u", prompt="P")
+    transcripts = [c["messages"][1]["content"].split() for c in llm.calls if c["response_format"] is None]
+    lines = "user: user line 0 assistant: assistant line 1 user: user line 2 assistant: assistant line 3".split()
+    assert transcripts == [lines[:8], lines]
 
 
 def test_procedural_memory_type_delegates_to_mem0():
@@ -208,6 +308,16 @@ def test_add_batch_creates_character_and_events_scopes():
     scopes = {c["metadata"]["user_id"] for c in mem.created}
     assert scopes == {"Alice", "events"}
     assert result["results"], "expected flushed memories from both scopes"
+
+
+def test_add_batch_summarises_the_last_round_of_each_chunk():
+    """Both speakers of a scene's round are summarised (examples/multi_npc.py),
+    and the rounds before it in the chunk are context."""
+    llm = FakeLLM()
+    mem = make_memory(llm=llm)
+    mem.add_batch([_msgs("user", "assistant", "user", "assistant")], run_id="r1")
+    assert _extraction_blocks(llm) == [(["user: user line 2", "assistant: assistant line 3"],
+                                        ["user: user line 0", "assistant: assistant line 1"])]
 
 
 def test_add_batch_merges_similar_memories():

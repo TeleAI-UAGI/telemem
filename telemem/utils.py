@@ -358,26 +358,34 @@ def merge_consecutive_messages(messages: List[Dict[str, str]]) -> List[Dict[str,
     merged.append({"role": current_role, "content": current_content})
     return merged
 
-def chunk_with_context(messages, window_size=3):
-    if len(messages) % 2 != 0:
-        messages = messages[:-1]
-    turns = []
-    for i in range(0, len(messages), 2):
-        user_msg = messages[i]
-        if i+1 < len(messages):
-            asst_msg = messages[i+1]
-            turns.append([user_msg, asst_msg])
+def split_rounds(messages: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Group dialogue messages into rounds: a user turn and the replies to it.
 
-    chunks = []
-    for i in range(len(turns)):
-        start = max(0, i - window_size)
-        context_turns = turns[start:i+1]
-        flat_chunk = []
-        for turn in context_turns:
-            flat_chunk.extend(turn)
-        chunks.append(flat_chunk)
-    return chunks
-        
+    A round ends when it has an assistant reply and the user speaks again, so
+    consecutive user messages share a round and system messages never form one
+    on their own. An assistant message that opens the dialogue is a round of its
+    own. Every message lands in exactly one round, in order.
+    """
+    rounds: List[List[Dict[str, Any]]] = []
+    for message in messages:
+        replied = bool(rounds) and any(m.get("role") == "assistant" for m in rounds[-1])
+        if not rounds or (message.get("role") == "user" and replied):
+            rounds.append([])
+        rounds[-1].append(message)
+    return rounds
+
+
+def chunk_with_context(messages, window_size=3):
+    """One chunk per round: up to `window_size` earlier rounds, then the round itself.
+
+    This is how `add()` walks a dialogue, and the shape `add_batch()` expects for
+    each of its chunks: the last round is summarised, the rounds before it are
+    context.
+    """
+    rounds = split_rounds(messages)
+    return [[m for r in rounds[max(0, i - window_size):i + 1] for m in r]
+            for i in range(len(rounds))]
+
 
 
 def _cosine_similarity(a, b):

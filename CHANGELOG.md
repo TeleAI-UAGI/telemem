@@ -3,6 +3,27 @@
 All notable changes to TeleMem are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- `add()` ingests **every round** of a multi-round `messages` list, with up to
+  three earlier rounds as context. Up to 1.10.x it summarized only the last
+  message and treated everything before it as context, so a conversation passed
+  in one call stored a single memory. A list of N rounds now costs about N
+  summarization calls and N merge calls; a single round costs what it did.
+  Callers that passed earlier turns only as context will have them ingested too.
+- The round that is summarized is the whole round (the user turn and the replies
+  to it), not just its last message. This applies to `add()` and to each chunk
+  of `add_batch()`: the chunk's last round is summarized, the rounds before it
+  are context.
+- `telemem.utils.chunk_with_context()` builds its chunks from
+  `telemem.utils.split_rounds()` and no longer drops an unpaired last message or
+  mispairs a dialogue that opens with an assistant message.
+- README: the "Internal Workflow of `add()`" section describes the package.
+- LongMemEval harness: `harness_revision` is 3 (`telemem` only; the baselines are
+  unchanged from 2), rounds come from `telemem.utils`, and `telemem` outputs
+  record `telemem_version`.
+
 ## [1.10.2] - 2026-12-15
 
 ### Added

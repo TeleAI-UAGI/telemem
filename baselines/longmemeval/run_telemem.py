@@ -98,12 +98,14 @@ Reply with exactly one word: yes or no."""
 #      message); telemem and grep are shown session dates like full-context; grep
 #      skips a turn that does not fit instead of stopping; the answer prompt no
 #      longer calls the context "most relevant first", which was only true of telemem
-HARNESS_REVISION = 2
+#   3: telemem only: the package summarises a whole round (was: the round's last
+#      message, with the user's message as context) and the harness takes its
+#      rounds from telemem.utils. full-context and grep are the same as in 2
+HARNESS_REVISION = 3
 
 # TeleMem's character prompt is told to focus on this name, so it has to be a
 # speaker in the transcript. Each question gets a fresh store, so one name is enough.
 TELEMEM_USER = "user"
-CONTEXT_ROUNDS = 3  # earlier rounds given as context, as in telemem.utils.chunk_with_context
 
 STOPWORDS = set(
     "a an and are as at be but by did do does for from had has have how i if in is it its me my of on or "
@@ -153,32 +155,6 @@ def session_dates(inst):
     return (dates + [""] * n)[:n]
 
 
-def split_rounds(messages):
-    """Group a session into rounds: a user message and the replies that follow it.
-
-    An assistant message that opens a session is a round of its own and a final
-    user message with no reply is kept, so no message is dropped.
-    """
-    rounds = []
-    for message in messages:
-        if message["role"] == "user" or not rounds:
-            rounds.append([])
-        rounds[-1].append(message)
-    return rounds
-
-
-def round_chunks(messages, context_rounds=CONTEXT_ROUNDS):
-    """One chunk per round: up to `context_rounds` earlier rounds, then the round itself.
-
-    TeleMemory writes one memory per chunk, summarising the chunk's last message
-    and reading the rest as context. A whole session passed as a single chunk
-    therefore yields one memory about its final reply.
-    """
-    rounds = split_rounds(messages)
-    return [[m for r in rounds[max(0, i - context_rounds):i + 1] for m in r]
-            for i in range(len(rounds))]
-
-
 class _ErrorCounter(logging.Handler):
     """Counts the errors TeleMem logs: add_batch() logs a failed round and carries on."""
 
@@ -193,11 +169,14 @@ class _ErrorCounter(logging.Handler):
 def retrieve_telemem(inst, args, _suffix):
     """Ingest every round into a fresh TeleMem store, then semantic search.
 
-    Each session goes through add_batch() as one chunk per round (round_chunks),
+    Each session goes through add_batch() as one chunk per round (the round and
+    up to three earlier rounds as context, from telemem.utils.chunk_with_context),
     which writes both the user's character memories and the shared "events"
     memories that search() reads. The session date is stored with each memory
     and shown next to it, as the baselines show it.
     """
+    from telemem.utils import chunk_with_context
+
     workdir = tempfile.mkdtemp(prefix="lme_tm_")
     errors = _ErrorCounter()
     telemem_log = logging.getLogger("telemem")
@@ -207,7 +186,7 @@ def retrieve_telemem(inst, args, _suffix):
         rounds = stored = 0
         t0 = time.time()
         for date, session in zip(session_dates(inst), inst["haystack_sessions"]):
-            chunks = round_chunks(normalize_session(session))
+            chunks = chunk_with_context(normalize_session(session))
             if not chunks:
                 continue
             added = memory.add_batch(chunks, user_id=TELEMEM_USER,
@@ -594,7 +573,9 @@ def summarize(all_seed_results, args):
     elif args.system == "grep":
         summary["grep_char_budget"] = getattr(args, "grep_char_budget", None)
     elif args.system == "telemem":
+        import telemem
         n = max(len(pooled), 1)
+        summary["telemem_version"] = telemem.__version__
         summary["top_k"] = getattr(args, "top_k", None)
         summary["avg_rounds_ingested"] = round(sum(r.get("rounds_ingested", 0) for r in pooled) / n, 1)
         summary["avg_memories_stored"] = round(sum(r.get("memories_stored", 0) for r in pooled) / n, 1)

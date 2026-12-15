@@ -402,14 +402,11 @@ def add(
 
 #### 🔁 Internal Workflow of `add()`
 
-1. **Message preprocessing**: Merge consecutive messages from the same speaker; normalize turn structure.
-2. **Multi-perspective summarization**:
-   - Global event summary
-   - Character 1’s perspective (actions, preferences, relationships)
-   - Character 2’s perspective
+1. **Round splitting**: The dialogue is split into rounds, each a user turn and the replies to it. Every round is ingested, so a list of N rounds costs about N summarization calls and N merge calls.
+2. **Summarization**: Each round is summarized with up to three earlier rounds as context: from the perspective of the character named by `user_id` (actions, preferences, relationships), or as a shared event when `user_id` is omitted. `add_batch()` does both in one call: a pass for every listed character plus a shared `"events"` pass.
 3. **Vectorization & similarity search**: Generate embeddings and retrieve existing similar memories.
-4. **Batch processing**: When buffer threshold is reached, invoke LLM to **semantically merge** similar memories.
-5. **Persistence**: Dual-write to **FAISS (for retrieval)** and **JSON (for metadata)**.
+4. **Merging**: An LLM decides what to store against the similar memories. `add_batch()` buffers new memories and, when the buffer threshold is reached, **semantically merges** each cluster of similar ones.
+5. **Persistence**: Memories are written to the configured vector store (FAISS in the shipped configs), and each change is recorded in the history database.
 
 > 🎭 **Multi-character demo**: [examples/multi_npc.py](examples/multi_npc.py) runs five tavern
 > NPCs through one scene — a single `add_batch(scene, user_id=[...])` call gives each NPC a

@@ -9,6 +9,7 @@ from telemem.utils import (
     extract_events_from_text,
     merge_consecutive_messages,
     chunk_with_context,
+    split_rounds,
     _cosine_similarity
 )
 from typing import Any, Dict, List, Optional
@@ -236,7 +237,9 @@ class TeleMemory(mem0.Memory):
         Args:
             messages (str or List[Dict[str, str]]): The message content or list of messages
                 (e.g., `[{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi"}]`)
-                to be processed and stored.
+                to be processed and stored. A dialogue is split into rounds (a user turn and
+                the replies to it) and every round is ingested, with up to three earlier
+                rounds as context.
             user_id (str, optional): ID of the user creating the memory. Defaults to None.
             agent_id (str, optional): ID of the agent creating the memory. Defaults to None.
             run_id (str, optional): ID of the run creating the memory. Defaults to None.
@@ -248,8 +251,8 @@ class TeleMemory(mem0.Memory):
                 (general conversational/factual memories). Pass "procedural_memory" to
                 delegate to mem0's procedural-memory pipeline (typically requires 'agent_id').
             prompt (str, optional): Custom extraction prompt. When provided it replaces
-                TeleMem's built-in summarization prompts as the system prompt, and the raw
-                transcript is supplied as the user message. Ignored when infer=False.
+                TeleMem's built-in summarization prompts as the system prompt, and each
+                round's transcript is supplied as the user message. Ignored when infer=False.
 
 
         Returns:
@@ -337,8 +340,12 @@ class TeleMemory(mem0.Memory):
         if not infer:
             return {"results": self._add_raw_memories(messages, metadata)}
 
-        mem_buffer = self._extract_summary_from_messages(user_id, messages, metadata, filters, infer, prompt=prompt)
-        returned_memories = self._sync_memory_to_vector_store(mem_buffer, metadata, filters, infer)
+        # Every round is ingested, oldest first, so a later round's merge step
+        # sees the memories the earlier rounds stored.
+        returned_memories = []
+        for chunk in chunk_with_context(messages):
+            mem_buffer = self._extract_summary_from_messages(user_id, chunk, metadata, filters, infer, prompt=prompt)
+            returned_memories.extend(self._sync_memory_to_vector_store(mem_buffer, metadata, filters, infer))
         return {"results": returned_memories}
 
     def _add_raw_memories(self, messages: List[Dict[str, Any]], metadata: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -477,11 +484,14 @@ class TeleMemory(mem0.Memory):
         return {"results": returned_memories}
 
     def _extract_summary_from_messages(self, user_id, messages, metadata, filters, infer, prompt=None):
-        parsed_messages = parse_messages(messages[-1:])
-        context_messages = parse_messages(messages[0:-1])
+        # The round to summarise is the last one (the user turn and its replies);
+        # the rounds before it are context.
+        rounds = split_rounds(messages)
+        parsed_messages = parse_messages(rounds[-1] if rounds else [])
+        context_messages = parse_messages([m for r in rounds[:-1] for m in r])
         if prompt is not None:
             # mem0-compatible `prompt` override: the caller's prompt becomes the
-            # system prompt and receives the raw transcript, current turn last.
+            # system prompt and receives the raw transcript, current round last.
             # Its output goes through the same extract_events_from_text parser
             # (summary format / JSON list / bullet-list fallbacks).
             system_prompt = prompt

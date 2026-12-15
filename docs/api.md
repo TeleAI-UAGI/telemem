@@ -19,7 +19,7 @@ memory.add(messages, *, user_id=None, agent_id=None, run_id=None,
 | `metadata` | `Optional[Dict]` | Arbitrary metadata stored with each memory |
 | `infer` | `bool` | Extract salient facts with the LLM (default `True`); `False` stores each non-system message's content **verbatim, with no LLM call** (the message `role` is recorded in metadata) |
 | `memory_type` | `Optional[str]` | Pass `"procedural_memory"` to delegate to mem0's procedural-memory pipeline; any other non-None value raises |
-| `prompt` | `Optional[str]` | Custom extraction prompt. Replaces TeleMem's built-in summarization prompts as the **system prompt**; the raw transcript (current turn last) is sent as the user message. Have it answer in the `这段内容的摘要是：[...]` format or as a JSON list of strings. Ignored when `infer=False` |
+| `prompt` | `Optional[str]` | Custom extraction prompt. Replaces TeleMem's built-in summarization prompts as the **system prompt**; each round's transcript (earlier rounds first, as context) is sent as the user message. Have it answer in the `这段内容的摘要是：[...]` format or as a JSON list of strings. Ignored when `infer=False` |
 | `batch` | `bool` | Route through the high-throughput batched pipeline (`add_batch`) |
 
 At least one of `user_id` / `agent_id` / `run_id` is required (mem0-compatible);
@@ -27,11 +27,14 @@ omitting all three raises a validation error.
 
 **Returns** `{"results": [{"id", "memory", "event"}, ...]}` — the mem0-compatible shape.
 
-Internally (when `infer=True`): the latest turn is summarized against the earlier turns as
-context — from the global view (no `user_id`, stored in `"events"`) or the named character's
-perspective — then embedded, matched against similar memories, LLM-fused, and dual-written
-to FAISS + JSON. To write one conversation into **multiple character profiles plus the
-shared `"events"` scope in a single call**, use `add_batch()` (or `batch=True`).
+Internally (when `infer=True`): `messages` is split into rounds (a user turn and the replies
+to it) and **every round is summarized**, with up to three earlier rounds as context — from
+the global view (no `user_id`, stored in `"events"`) or the named character's perspective.
+Each summary is embedded, matched against similar memories, LLM-fused and stored. A list of
+N rounds therefore costs about N summarization calls and N merge calls. Up to 1.10.x only
+the last message of the list was summarized and everything before it was context. To write
+one conversation into **multiple character profiles plus the shared `"events"` scope in a
+single call**, use `add_batch()` (or `batch=True`).
 
 ## add_batch()
 
@@ -40,7 +43,9 @@ memory.add_batch(messages, *, user_id=None, agent_id=None, run_id=None, ...)
 ```
 
 High-throughput ingestion: `messages` is a list of message-lists processed concurrently
-(thread pool), with buffer-based batch flushing. `user_id` may be a single id or a list
+(thread pool), with buffer-based batch flushing. Each message-list yields one summary: its
+last round is summarized and the rounds before it are context, so build the list with
+`telemem.utils.chunk_with_context(dialogue)` to ingest every round of a dialogue. `user_id` may be a single id or a list
 of character ids; every listed character gets its own extraction pass, **plus** a shared
 `"events"` pass. `infer=False` stores contents verbatim into every scope with no LLM
 calls; `prompt` overrides the extraction prompt for all scopes; `memory_type` is not
