@@ -369,12 +369,6 @@ telemem/
 
 The `add()` method injects one or more dialogue turns into the memory system.
 
-> ⚠️ **One summary per call**: `add()` summarizes the last message it is given and treats the
-> messages before it as context, so a whole conversation passed in one call yields a single
-> summary of its final message. To store every round, pass one chunk per round to
-> `add_batch()`, each chunk being a round preceded by the earlier turns it needs as context.
-> See the [API reference](https://teleai-uagi.github.io/telemem/api/).
-
 ```python
 def add(
  self,
