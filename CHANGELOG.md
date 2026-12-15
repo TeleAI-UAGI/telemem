@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `telemem.utils.split_rounds()` and no longer drops an unpaired last message or
   mispairs a dialogue that opens with an assistant message.
 - README: the "Internal Workflow of `add()`" section describes the package.
+- README: the ZH-4O table states which pipeline produced the TeleMem number.
 - LongMemEval harness: `harness_revision` is 3 (`telemem` only; the baselines are
   unchanged from 2), rounds come from `telemem.utils`, and `telemem` outputs
   record `telemem_version`.

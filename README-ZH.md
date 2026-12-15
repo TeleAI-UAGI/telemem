@@ -211,6 +211,8 @@ TeleMem 相比于 Mem0 针对 **角色化、长期化、高性能** 核心需求
     | Long-Context LLM (Slow and Expensive)                     | 84.92      |
 -->
 
+**TeleMem 这一结果的来源。** 该数值由 [`baselines/telemem/`](baselines/telemem)（`telemem_legacy.py`）中的研究版流程得到。`telemem` 安装包沿用相同的写入设计：以前三轮对话为上下文逐轮生成摘要，区分角色记忆与共享事件记忆，并由 LLM 融合相似记忆；检索采用向量检索，不包含研究版流程中基于图的检索（`online_query`）。目前尚未用安装包在 ZH-4O 上完成评测。
+
 ---
 
 ## 快速使用
