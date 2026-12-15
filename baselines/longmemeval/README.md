@@ -13,7 +13,7 @@ leaderboard number but a *defensible* one.
 | Charter principle | Mechanism |
 | ----------------- | --------- |
 | Baselines before architecture | `--system {telemem, full-context, grep}` — same answer model + prompt, different retrieval. If TeleMem doesn't beat both baselines, the table says so |
-| Hold the base model constant | One `--answer-model` for every system; numbers from other vendors' papers are never merged in |
+| Hold the base model constant | One `--answer-model` and one answer prompt for every system, and every system is shown the session dates; numbers from other vendors' papers are never merged in |
 | Audited judge | Judge prompt published verbatim in `run_telemem.py`; `--validate-judge` feeds gold answers (must pass) and wrong-but-topical answers borrowed from another question of the same type (must fail), and reports both acceptance rates plus the two verdicts for every question |
 | Multi-seed | `--seeds N` (≥5 for headline claims) → mean ± std |
 | Noise-floor awareness | Per-type Wilson 95% intervals in every summary; the reporting note forbids claiming wins across overlapping intervals |
@@ -57,13 +57,41 @@ Wilson 95% intervals and per-type `n`. Per the charter: single-seed numbers are
 preliminary, and a gap between two systems whose intervals overlap is noise, not a win.
 
 Every output also records `dataset`, `dataset_sha256` and `subset` (the `--limit` sample,
-or `null` for the full file).
+or `null` for the full file), the system's own setting (`top_k`, `grep_char_budget` or
+`context_char_budget`) and `harness_revision`. The revision goes up whenever the text a
+system puts in front of the answer model changes. Only compare results that have the same
+revision; an output without the field is revision 1.
+
+| Revision | Change |
+| -------- | ------ |
+| 1 | Up to commit `f11d21c` |
+| 2 | `telemem` ingests every round instead of one memory per session. `telemem` and `grep` are shown session dates, as `full-context` already was. `grep` skips a turn that does not fit its budget instead of stopping there. The answer prompt no longer calls the context "most relevant first", which was true only of `telemem` |
 
 The judge audit writes `gold_acceptance` and `wrong_but_topical_acceptance` overall and
 `by_type`, and `pairs` lists both verdicts for every question, so any acceptance can be
 traced. A wrong answer is never borrowed from a question with the same answer, and an
 abstention question never gets another abstention as its wrong answer: a correct judge
 has to accept both, and they would be counted against it.
+
+## How TeleMem is fed
+
+`TeleMemory` summarises one turn per call: the last message it is given, with the messages
+before it as context. The harness therefore splits each session into
+rounds (a user message and the replies to it) and passes every round, with up to three
+earlier rounds as context, through `add_batch(..., user_id="user")`. That writes the user's
+character memories and the shared `events` memories, which `search()` reads together. Each
+question gets a fresh store. The session date is stored with every memory and shown next
+to it in the answer prompt.
+
+A LongMemEval-S history has about 249 rounds, and each round costs two summarisation calls
+plus any merge calls. One pass over the 500 questions is about 249,000 calls to the LLM in
+your TeleMem config, and the dialogue text sent in those calls is about six times what one
+`full-context` pass sends. Try `--limit 20` before a full run.
+
+Each result records `rounds_ingested`, `memories_stored` and `ingest_errors`. TeleMem logs
+a failed summarisation call and carries on, so that round has no memory; `ingest_errors`
+counts those log entries, and the summary adds them up as `ingest_errors_n`. A run where it
+is above zero has an incomplete memory store.
 
 ## Subsets and context size
 
@@ -95,4 +123,11 @@ API errors are retried `--max-retries` times (default 5) before the run stops.
   calls go through your configured LLM endpoint — meter them there for full-cost accounting.
 - The grep baseline is a simplified, non-agentic approximation of Letta's
   filesystem-and-grep result (keyword overlap scoring, no iterative search). It is a
-  floor, not a faithful reproduction.
+  floor, not a faithful reproduction. `--grep-char-budget` counts the matched turns; the
+  session date lines are added on top.
+- `--system telemem` measures the `telemem` package in this checkout through its public
+  `add_batch()` and `search()`, with the LLM, embedder and store of `--telemem-config`.
+  Report the package version and that config with the result.
+- TeleMem's built-in summarisation prompts are written in Chinese, and the character
+  prompt asks for a Chinese sentence. On LongMemEval the stored memories can therefore be
+  Chinese while the questions and the answer prompt are English.

@@ -9,6 +9,7 @@ marked by an `_abs` question_id suffix and clustered together).
 import argparse
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ import tempfile
 import unittest
 from collections import Counter
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(
     0,
@@ -155,8 +157,184 @@ class TestFullContext(unittest.TestCase):
         row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0}
         seeds = [[dict(row, context_truncated=True), dict(row, context_truncated=False)]]
         self.assertEqual(harness.summarize(seeds, args)["context_truncated_n"], 1)
-        args.system = "grep"
-        self.assertNotIn("context_truncated_n", harness.summarize(seeds, args))
+        args.system, args.grep_char_budget = "grep", 40_000
+        grep = harness.summarize(seeds, args)
+        self.assertNotIn("context_truncated_n", grep)
+        self.assertEqual(grep["grep_char_budget"], 40_000)
+
+    def test_answer_prompt_makes_no_claim_about_order(self):
+        # The baselines are chronological; only telemem's context is ranked.
+        self.assertNotIn("most relevant first", harness.ANSWER_PROMPT)
+
+
+def turns(*roles):
+    return [{"role": role, "content": f"{role} message {i}"} for i, role in enumerate(roles)]
+
+
+class TestRounds(unittest.TestCase):
+    def test_no_message_is_dropped(self):
+        for roles in (("user", "assistant") * 3, ("assistant", "user", "assistant"),
+                      ("user", "assistant", "user"), ("user",), ("user", "user", "assistant"),
+                      ("assistant", "assistant")):
+            messages = turns(*roles)
+            rounds = harness.split_rounds(messages)
+            self.assertEqual([m for r in rounds for m in r], messages, roles)
+
+    def test_a_round_starts_at_each_user_message(self):
+        rounds = harness.split_rounds(turns("assistant", "user", "assistant", "user"))
+        self.assertEqual([[m["role"] for m in r] for r in rounds],
+                         [["assistant"], ["user", "assistant"], ["user"]])
+
+    def test_every_round_ends_exactly_one_chunk(self):
+        messages = turns(*("user", "assistant") * 6)
+        chunks = harness.round_chunks(messages)
+        self.assertEqual([c[-1] for c in chunks], messages[1::2])
+        self.assertEqual(max(len(c) for c in chunks), 2 * (harness.CONTEXT_ROUNDS + 1))
+
+    def test_same_chunks_as_telemem_on_alternating_sessions(self):
+        from telemem.utils import chunk_with_context
+        messages = turns(*("user", "assistant") * 6)
+        self.assertEqual(harness.round_chunks(messages),
+                         chunk_with_context(messages, window_size=harness.CONTEXT_ROUNDS))
+
+
+class RecordingMemory:
+    """TeleMemory stand-in that records add_batch() and search() calls."""
+
+    def __init__(self, hits=(), errors_per_batch=0):
+        self.batches, self.searches = [], []
+        self._hits, self._errors = list(hits), errors_per_batch
+
+    def add_batch(self, chunks, *, user_id=None, metadata=None):
+        self.batches.append({"chunks": chunks, "user_id": user_id, "metadata": metadata})
+        for _ in range(self._errors):
+            logging.getLogger("telemem.mem0").error("simulated failed round")
+        return {"results": [{"memory": "stored"} for _ in chunks]}
+
+    def search(self, query, *, user_id=None, limit=100):
+        self.searches.append({"query": query, "user_id": user_id, "limit": limit})
+        return {"results": self._hits}
+
+
+class TestTeleMemIngestion(unittest.TestCase):
+    INSTANCE = {
+        "question": "Where did I adopt my dog?",
+        "haystack_dates": ["2023/01/01 (Sun) 10:00", "2023/02/01 (Wed) 09:30", "2023/03/01 (Wed) 08:00"],
+        "haystack_sessions": [
+            turns(*("user", "assistant") * 5),
+            [],
+            turns("assistant", "user", "assistant", "user"),
+        ],
+    }
+    ARGS = argparse.Namespace(telemem_config=None, top_k=2)
+
+    def retrieve(self, memory):
+        with mock.patch.object(harness, "build_memory", return_value=memory):
+            return harness.retrieve_telemem(self.INSTANCE, self.ARGS, "s")
+
+    def test_every_round_is_ingested(self):
+        memory = RecordingMemory()
+        _, _, _, meta = self.retrieve(memory)
+        self.assertEqual(len(memory.batches), 2)  # the empty session is skipped
+        closing = [chunk[-1] for batch in memory.batches for chunk in batch["chunks"]]
+        sessions = [s for s in self.INSTANCE["haystack_sessions"] if s]
+        self.assertEqual(closing, [r[-1] for s in sessions for r in harness.split_rounds(s)])
+        self.assertEqual(meta["rounds_ingested"], 5 + 3)
+        self.assertEqual(meta["memories_stored"], 5 + 3)
+
+    def test_scope_is_a_speaker_of_the_transcript(self):
+        memory = RecordingMemory()
+        self.retrieve(memory)
+        scopes = {b["user_id"] for b in memory.batches} | {s["user_id"] for s in memory.searches}
+        self.assertEqual(scopes, {harness.TELEMEM_USER})
+        self.assertIn(harness.TELEMEM_USER, {m["role"] for m in self.INSTANCE["haystack_sessions"][0]})
+
+    def test_session_date_is_stored_and_shown(self):
+        hits = [{"memory": "Adopted a dog in Lisbon.", "metadata": {"session_date": "2023/01/01 (Sun) 10:00"}},
+                {"memory": "No date on this one."},
+                {"memory": "Beyond top_k."}]
+        memory = RecordingMemory(hits)
+        text, _, _, meta = self.retrieve(memory)
+        self.assertEqual([b["metadata"] for b in memory.batches],
+                         [{"session_date": "2023/01/01 (Sun) 10:00"},
+                          {"session_date": "2023/03/01 (Wed) 08:00"}])
+        self.assertEqual(text, "- [2023/01/01 (Sun) 10:00] Adopted a dog in Lisbon.\n- No date on this one.")
+        self.assertEqual(memory.searches, [{"query": self.INSTANCE["question"],
+                                            "user_id": harness.TELEMEM_USER, "limit": 2}])
+        self.assertEqual(meta["memories_retrieved"], 2)
+
+    def test_logged_ingestion_errors_are_counted(self):
+        telemem_log = logging.getLogger("telemem")
+        handlers = list(telemem_log.handlers)
+        telemem_log.propagate, propagate = False, telemem_log.propagate  # keep test output quiet
+        self.addCleanup(setattr, telemem_log, "propagate", propagate)
+        _, _, _, meta = self.retrieve(RecordingMemory(errors_per_batch=2))
+        self.assertEqual(meta["ingest_errors"], 4)
+        self.assertEqual(telemem_log.handlers, handlers)
+
+    def test_real_pipeline_summarises_every_round_in_both_scopes(self):
+        """Through TeleMemory.add_batch itself (fake LLM and store): the message a
+        memory is written about is the closing message of each round, once for the
+        user's profile and once for the shared events."""
+        from test_contract import FakeLLM, make_memory
+        llm = FakeLLM()
+        memory = make_memory(llm)
+        _, _, _, meta = self.retrieve(memory)
+        summarised = Counter()
+        for call in llm.calls:
+            if call["response_format"] is None:  # extraction; fusion calls ask for JSON
+                block = re.search(r"(?:需要你分析的本轮对话|需要你总结的对话)\{(.*?)\}",
+                                  call["messages"][1]["content"], re.S).group(1)
+                summarised[block.strip()] += 1
+        sessions = [s for s in self.INSTANCE["haystack_sessions"] if s]
+        closing = [r[-1] for s in sessions for r in harness.split_rounds(s)]
+        self.assertEqual(summarised, Counter({f"{m['role']}: {m['content']}": 2 for m in closing}))
+        self.assertEqual({c["metadata"]["user_id"] for c in memory.created}, {harness.TELEMEM_USER, "events"})
+        self.assertEqual({c["metadata"]["session_date"] for c in memory.created},
+                         {"2023/01/01 (Sun) 10:00", "2023/03/01 (Wed) 08:00"})
+        self.assertGreater(meta["memories_stored"], 0)
+
+    def test_summary_reports_ingestion(self):
+        args = argparse.Namespace(system="telemem", data="d.json", limit=0, sample_seed=0, top_k=10,
+                                  answer_model="m", judge_model=None, telemem_config="c.yaml")
+        row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0,
+               "rounds_ingested": 240, "memories_stored": 400}
+        summary = harness.summarize([[dict(row, ingest_errors=3), dict(row, ingest_errors=0)]], args)
+        self.assertEqual((summary["ingest_errors_n"], summary["avg_rounds_ingested"],
+                          summary["avg_memories_stored"], summary["top_k"]), (3, 240.0, 400.0, 10))
+
+
+class TestGrep(unittest.TestCase):
+    INSTANCE = {
+        "question": "Which city did the marathon take place in?",
+        "haystack_dates": ["2023/01/01", "2023/02/01"],
+        "haystack_sessions": [
+            [{"role": "user", "content": "The marathon took place in the city of Porto."},
+             {"role": "assistant", "content": "Nothing relevant here."}],
+            [{"role": "user", "content": "marathon city place " + "padding " * 100},
+             {"role": "user", "content": "I ran the marathon again."}],
+        ],
+    }
+
+    def grep(self, budget):
+        return harness.retrieve_grep(self.INSTANCE, argparse.Namespace(grep_char_budget=budget), "s")[0]
+
+    def test_turn_too_long_for_the_budget_is_skipped_not_fatal(self):
+        # The best-scoring turn is ~830 characters; the two shorter matches still fit.
+        text = self.grep(200)
+        self.assertIn("Porto", text)
+        self.assertIn("ran the marathon again", text)
+        self.assertNotIn("padding", text)
+
+    def test_turns_are_grouped_under_their_session_date(self):
+        self.assertEqual(self.grep(200),
+                         "[Session 2023/01/01]\nuser: The marathon took place in the city of Porto.\n\n"
+                         "[Session 2023/02/01]\nuser: I ran the marathon again.")
+
+    def test_nothing_matching(self):
+        nothing = dict(self.INSTANCE, question="Zebra?")
+        text = harness.retrieve_grep(nothing, argparse.Namespace(grep_char_budget=200), "s")[0]
+        self.assertEqual(text, "(no matching turns found)")
 
 
 class TestSelectSubset(unittest.TestCase):
@@ -271,6 +449,20 @@ class TestCheckpoint(unittest.TestCase):
             harness.run_seed(self.instances, other, AnswerClient(), 0)
         self.assertIn("answer_model", str(caught.exception))
 
+    def test_checkpoint_from_another_harness_revision_is_refused(self):
+        args = self.args()
+        self.interrupt(args)
+        path = harness.checkpoint_path(args, 0)
+        with open(path, encoding="utf-8") as f:
+            saved = json.load(f)
+        del saved["fingerprint"]["harness_revision"]  # as written before revisions existed
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+        args.resume = True
+        with self.assertRaises(SystemExit) as caught:
+            harness.run_seed(self.instances, args, AnswerClient(), 0)
+        self.assertIn("harness_revision", str(caught.exception))
+
     def test_empty_reply_is_an_empty_answer(self):
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
             create=lambda **kw: SimpleNamespace(
@@ -288,7 +480,8 @@ class TestProvenance(unittest.TestCase):
     def test_run_and_audit_outputs_name_the_dataset(self):
         args = audit_args()
         args.system, args.telemem_config, args.dataset_sha256 = "grep", None, "abc123"
-        expected = {"dataset": "lme.json", "dataset_sha256": "abc123", "subset": None}
+        expected = {"harness_revision": harness.HARNESS_REVISION,
+                    "dataset": "lme.json", "dataset_sha256": "abc123", "subset": None}
         row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0}
         run = harness.summarize([[row]], args)
         audit = harness.validate_judge(audit_instances(), args, StubClient(perfect_judge))

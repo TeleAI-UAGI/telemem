@@ -6,12 +6,15 @@ Charter (docs/evaluation.md), mechanized:
     runs the SAME answer model + prompt over different retrieval strategies,
     isolating the memory system's contribution from the LLM's
   - multi-seed: --seeds N reports mean ± std across independent runs
-  - statistics: per-type Wilson 95% intervals; overlapping intervals are
-    flagged as "noise" in the summary
+  - statistics: per-type Wilson 95% intervals; the summary's reporting note
+    forbids claiming a win across overlapping intervals
   - audited judge: the judge prompt is published below, verbatim;
     --validate-judge feeds gold answers (must pass) and shuffled
     wrong-but-topical answers (must fail) and reports both acceptance rates
   - cost/latency: ingestion wall-clock, search latency, token usage
+  - same information for every system: each one is shown the session dates,
+    and --system telemem ingests every round of every session (see
+    retrieve_telemem)
 
 LongMemEval: https://github.com/xiaowu0162/LongMemEval (the current official
 release names the file longmemeval_s_cleaned.json; the examples below use the
@@ -39,6 +42,7 @@ scripts can grade for paper-grade numbers.
 import argparse
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -51,6 +55,9 @@ from pathlib import Path
 
 from openai import OpenAI
 
+# TeleMem draws a progress bar per add_batch() call: one per session, ~24,000 per pass.
+os.environ.setdefault("TQDM_DISABLE", "1")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -58,7 +65,7 @@ from stats import wilson_ci, mean_std  # noqa: E402
 
 ANSWER_PROMPT = """You are a helpful assistant with access to memories of past conversations with the user.
 
-Memories (most relevant first):
+Memories:
 {memories}
 
 Current date: {question_date}
@@ -83,6 +90,20 @@ For abstention questions (gold answer indicates the information is unknown/unans
 the model is correct only if it also abstains.
 
 Reply with exactly one word: yes or no."""
+
+# Bumped whenever the text a system puts in front of the answer model changes, so
+# results from different revisions are never compared. Recorded in every output.
+#   1: up to f11d21c
+#   2: telemem ingests every round (was: one memory per session, about its last
+#      message); telemem and grep are shown session dates like full-context; grep
+#      skips a turn that does not fit instead of stopping; the answer prompt no
+#      longer calls the context "most relevant first", which was only true of telemem
+HARNESS_REVISION = 2
+
+# TeleMem's character prompt is told to focus on this name, so it has to be a
+# speaker in the transcript. Each question gets a fresh store, so one name is enough.
+TELEMEM_USER = "user"
+CONTEXT_ROUNDS = 3  # earlier rounds given as context, as in telemem.utils.chunk_with_context
 
 STOPWORDS = set(
     "a an and are as at be but by did do does for from had has have how i if in is it its me my of on or "
@@ -125,27 +146,91 @@ def normalize_session(session):
     return messages
 
 
-def retrieve_telemem(inst, args, scope_suffix):
-    """Ingest into TeleMem, then semantic search. Returns (memories_text, ingest_s, search_s)."""
+def session_dates(inst):
+    """One date per haystack session ("" where the file has none)."""
+    dates = list(inst.get("haystack_dates") or [])
+    n = len(inst["haystack_sessions"])
+    return (dates + [""] * n)[:n]
+
+
+def split_rounds(messages):
+    """Group a session into rounds: a user message and the replies that follow it.
+
+    An assistant message that opens a session is a round of its own and a final
+    user message with no reply is kept, so no message is dropped.
+    """
+    rounds = []
+    for message in messages:
+        if message["role"] == "user" or not rounds:
+            rounds.append([])
+        rounds[-1].append(message)
+    return rounds
+
+
+def round_chunks(messages, context_rounds=CONTEXT_ROUNDS):
+    """One chunk per round: up to `context_rounds` earlier rounds, then the round itself.
+
+    TeleMemory writes one memory per chunk, summarising the chunk's last message
+    and reading the rest as context. A whole session passed as a single chunk
+    therefore yields one memory about its final reply.
+    """
+    rounds = split_rounds(messages)
+    return [[m for r in rounds[max(0, i - context_rounds):i + 1] for m in r]
+            for i in range(len(rounds))]
+
+
+class _ErrorCounter(logging.Handler):
+    """Counts the errors TeleMem logs: add_batch() logs a failed round and carries on."""
+
+    def __init__(self):
+        super().__init__(level=logging.ERROR)
+        self.count = 0
+
+    def emit(self, record):
+        self.count += 1
+
+
+def retrieve_telemem(inst, args, _suffix):
+    """Ingest every round into a fresh TeleMem store, then semantic search.
+
+    Each session goes through add_batch() as one chunk per round (round_chunks),
+    which writes both the user's character memories and the shared "events"
+    memories that search() reads. The session date is stored with each memory
+    and shown next to it, as the baselines show it.
+    """
     workdir = tempfile.mkdtemp(prefix="lme_tm_")
+    errors = _ErrorCounter()
+    telemem_log = logging.getLogger("telemem")
+    telemem_log.addHandler(errors)
     try:
         memory = build_memory(args.telemem_config, workdir)
-        scope = f"lme_user_{scope_suffix}"
+        rounds = stored = 0
         t0 = time.time()
-        for session in inst["haystack_sessions"]:
-            messages = normalize_session(session)
-            if messages:
-                memory.add(messages, user_id=scope)
+        for date, session in zip(session_dates(inst), inst["haystack_sessions"]):
+            chunks = round_chunks(normalize_session(session))
+            if not chunks:
+                continue
+            added = memory.add_batch(chunks, user_id=TELEMEM_USER,
+                                     metadata={"session_date": date} if date else {})
+            rounds += len(chunks)
+            stored += len((added or {}).get("results", []))
         ingest_s = time.time() - t0
 
         t0 = time.time()
-        result = memory.search(inst["question"], user_id=scope, limit=args.top_k)
+        result = memory.search(inst["question"], user_id=TELEMEM_USER, limit=args.top_k)
         search_s = time.time() - t0
 
         hits = result.get("results", []) if isinstance(result, dict) else []
-        lines = [f"- {h['memory']}" for h in hits[: args.top_k] if h.get("memory")]
-        return ("\n".join(lines) or "(no relevant memories found)", ingest_s, search_s, {})
+        lines = []
+        for hit in hits[: args.top_k]:
+            if hit.get("memory"):
+                date = (hit.get("metadata") or {}).get("session_date")
+                lines.append(f"- [{date}] {hit['memory']}" if date else f"- {hit['memory']}")
+        meta = {"rounds_ingested": rounds, "memories_stored": stored,
+                "memories_retrieved": len(lines), "ingest_errors": errors.count}
+        return ("\n".join(lines) or "(no relevant memories found)", ingest_s, search_s, meta)
     finally:
+        telemem_log.removeHandler(errors)
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -158,8 +243,7 @@ def retrieve_full_context(inst, args, _suffix):
     """
     t0 = time.time()
     blocks = []
-    for date, session in zip(inst.get("haystack_dates", []) or [""] * len(inst["haystack_sessions"]),
-                             inst["haystack_sessions"]):
+    for date, session in zip(session_dates(inst), inst["haystack_sessions"]):
         turns = [f"{m['role']}: {m['content']}" for m in normalize_session(session)]
         if turns:
             blocks.append((f"[Session {date}]\n" if date else "") + "\n".join(turns))
@@ -174,8 +258,9 @@ def retrieve_full_context(inst, args, _suffix):
 def retrieve_grep(inst, args, _suffix):
     """Keyword-grep baseline (Letta-inspired, simplified): no embeddings, no LLM.
 
-    Scores each turn by question-keyword overlap and feeds the top turns
-    (chronological order) within the budget.
+    Scores each turn by question-keyword overlap and takes the best-scoring turns
+    that fit the budget. They are shown in chronological order under their
+    session's date, in the same layout as the full-context baseline.
     """
     t0 = time.time()
     keywords = {w for w in re.findall(r"[a-z0-9]+", inst["question"].lower())
@@ -190,13 +275,21 @@ def retrieve_grep(inst, args, _suffix):
     scored.sort(key=lambda x: (-x[0], x[1], x[2]))
 
     picked, used = [], 0
-    for score, s_idx, t_idx, line in scored:
+    for _score, s_idx, t_idx, line in scored:
         if used + len(line) > args.grep_char_budget:
-            break
+            continue  # too long for what is left; a shorter turn further down may still fit
         picked.append((s_idx, t_idx, line))
         used += len(line)
     picked.sort()
-    text = "\n".join(line for _, _, line in picked)
+
+    dates = session_dates(inst)
+    blocks, current = [], None
+    for s_idx, _t_idx, line in picked:
+        if s_idx != current:
+            blocks.append([f"[Session {dates[s_idx]}]"] if dates[s_idx] else [])
+            current = s_idx
+        blocks[-1].append(line)
+    text = "\n\n".join("\n".join(block) for block in blocks)
     return (text or "(no matching turns found)", 0.0, time.time() - t0, {})
 
 
@@ -245,7 +338,8 @@ def checkpoint_path(args, seed):
 
 def run_fingerprint(args):
     """Settings a checkpoint must share with the run that continues it."""
-    return {k: getattr(args, k, None) for k in FINGERPRINT_KEYS}
+    return {"harness_revision": HARNESS_REVISION,
+            **{k: getattr(args, k, None) for k in FINGERPRINT_KEYS}}
 
 
 def save_checkpoint(path, args, results, tokens):
@@ -262,9 +356,9 @@ def load_checkpoint(path, args):
         return [], {}
     with open(path, "r", encoding="utf-8") as f:
         saved = json.load(f)
-    if saved["fingerprint"] != run_fingerprint(args):
-        changed = sorted(k for k in FINGERPRINT_KEYS
-                         if saved["fingerprint"].get(k) != run_fingerprint(args)[k])
+    current = run_fingerprint(args)
+    if saved["fingerprint"] != current:
+        changed = sorted(k for k in current if saved["fingerprint"].get(k) != current[k])
         sys.exit(f"{path} was written with different settings ({', '.join(changed)}); "
                  "delete it or drop --resume.")
     return saved["results"], saved["tokens"]
@@ -445,8 +539,9 @@ def file_sha256(path):
 
 
 def provenance(args):
-    """Which questions a result covers: the dataset file, its hash, and any --limit sample."""
+    """What a result covers: harness revision, dataset file, its hash, any --limit sample."""
     return {
+        "harness_revision": HARNESS_REVISION,
         "dataset": os.path.basename(args.data),
         "dataset_sha256": getattr(args, "dataset_sha256", None),
         "subset": ({"limit": args.limit, "sample_seed": args.sample_seed,
@@ -493,8 +588,18 @@ def summarize(all_seed_results, args):
         ),
     }
     if args.system == "full-context":
+        summary["context_char_budget"] = getattr(args, "context_char_budget", 0)
         # Prompts (across all seeds) whose history was capped by --context-char-budget.
         summary["context_truncated_n"] = sum(1 for r in pooled if r.get("context_truncated"))
+    elif args.system == "grep":
+        summary["grep_char_budget"] = getattr(args, "grep_char_budget", None)
+    elif args.system == "telemem":
+        n = max(len(pooled), 1)
+        summary["top_k"] = getattr(args, "top_k", None)
+        summary["avg_rounds_ingested"] = round(sum(r.get("rounds_ingested", 0) for r in pooled) / n, 1)
+        summary["avg_memories_stored"] = round(sum(r.get("memories_stored", 0) for r in pooled) / n, 1)
+        # Errors TeleMem logged while ingesting: a failed LLM call loses that round's memory.
+        summary["ingest_errors_n"] = sum(r.get("ingest_errors", 0) for r in pooled)
     return summary
 
 
@@ -554,6 +659,10 @@ def main():
             print(f"WARNING: history capped in {summary['context_truncated_n']} of "
                   f"{summary['seeds'] * summary['n_per_seed']} prompts by --context-char-budget; "
                   "do not report this run as a full-context baseline.", file=sys.stderr)
+        if summary.get("ingest_errors_n"):
+            print(f"WARNING: TeleMem logged {summary['ingest_errors_n']} errors while ingesting; "
+                  "each one can mean a round with no memory. See ingest_errors per question.",
+                  file=sys.stderr)
 
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
