@@ -207,8 +207,6 @@ Memory capability was assessed via QA benchmarks, e.g.:
     | Long-Context LLM (Slow and Expensive)                     | 84.92      |
 -->
 
-**How the TeleMem number was produced.** It comes from the research pipeline in [`baselines/telemem/`](baselines/telemem) (`telemem_legacy.py`). The `telemem` package shares that pipeline's ingestion design but not its graph-based retrieval; the [evaluation principles](https://teleai-uagi.github.io/telemem/evaluation/#scope-and-status) list the differences.
-
 ---
 
 ## Quick Start

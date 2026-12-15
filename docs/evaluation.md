@@ -56,17 +56,11 @@ added baselines, and expanded disclosures — is being coordinated with the
 broader TeleAI team and tracked in
 [issue #10](https://github.com/TeleAI-UAGI/telemem/issues/10).
 
-**ZH-4O and the package.** The TeleMem row of the ZH-4O table was produced with the
-research pipeline in
-[`baselines/telemem/`](https://github.com/TeleAI-UAGI/telemem/tree/main/baselines/telemem)
-(`telemem_legacy.py`), not with the `telemem` package. The two share the ingestion design:
-a summary for every dialogue round with three rounds of context, per-character and shared
-event memories, and LLM merging of similar memories. They differ in retrieval: the research
-pipeline builds a memory graph and retrieves through it (`online_query`), while the
-package's `search()` is vector search. This repository does not yet include a ZH-4O run
-through the package.
+**ZH-4O and the package.** This repository does not yet include a ZH-4O run through the
+`telemem` package.
 [`eval_package.py`](https://github.com/TeleAI-UAGI/telemem/blob/main/baselines/telemem/eval_package.py)
-runs one, with the same rounds, answer prompt and scoring as the research evaluation.
+runs one, with the same rounds, answer prompt and scoring as the research evaluation in
+`baselines/telemem/eval.py`.
 
 ## Roadmap
 

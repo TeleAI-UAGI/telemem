@@ -274,7 +274,10 @@ def main():
                         help="TeleMem config: the LLM and embedder to use (default: config.yaml here)")
     parser.add_argument("--workdir", default="runs/package",
                         help="Store, result.json and run.json go here; use one per package version")
-    parser.add_argument("--top-k", type=int, default=10, help="Memories per question (eval.py uses 10 seeds)")
+    parser.add_argument("--top-k", type=int, default=15,
+                        help="Memories per question. The Tech Report reads the top 5 from each of its "
+                             "three stores; search() ranks the three scopes together, so 15 is the "
+                             "same budget (eval.py passes 10 seeds to its graph retrieval)")
     parser.add_argument("--limit", type=int, default=0, help="Only the first N conversations (0 = all)")
     parser.add_argument("--skip-ingest", action="store_true", help="Answer from the store already in --workdir")
     parser.add_argument("--answer-base-url", default="http://localhost:8081/v1")

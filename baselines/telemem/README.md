@@ -20,6 +20,8 @@ python eval_package.py            # 全部 28 段对话
 python eval_package.py --limit 2  # 先用前两段对话快速检查
 ```
 
+每个问题默认检索 15 条记忆（`--top-k`）：技术报告中从三个记忆库各取前 5 条，而 `search()` 把三个范围合并排序，15 条是相同的总量。
+
 结果保存在 `runs/package/`：`result.json` 的格式与 `result/result.json` 相同；`run.json` 记录包版本、每段对话的轮数与写入的记忆数、
 写入时的报错数（`ingest_errors_n` 应为 0）以及准确率。中断后可直接重跑：已完成的对话会跳过，未完成的对话会清空后重新写入。
 
