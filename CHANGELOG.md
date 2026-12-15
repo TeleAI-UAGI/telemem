@@ -20,6 +20,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ingest_errors` for every `--system telemem` question, so a run in which
   TeleMem logged failed summarisation calls is visible in the output.
 
+### Changed
+- The MiniMax preset documents `MiniMax-M4` as an alternative to the default
+  `MiniMax-M3.1-Flash`. M4 follows the same thinking rules as Flash (adaptive
+  thinking only, `reasoning_effort` from `low` to `max`) and costs about five
+  times as much per token, so the default stays on Flash.
+
 ### Fixed
 - `add_batch()` raised `TypeError` whenever a flush had to merge similar memories
   (two new ones, or a new one and a stored one, at or above

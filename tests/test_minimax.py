@@ -209,12 +209,12 @@ class TestMiniMaxModels(unittest.TestCase):
         from telemem.utils import load_config
 
         config = load_config(str(CONFIG_PATH))
-        self.assertEqual(config.llm.config["model"], MINIMAX_MODEL_M4)
+        self.assertEqual(config.llm.config["model"], MINIMAX_MODEL_FLASH)
 
     def test_saved_model_ids_are_preserved(self):
         from telemem.configs import TeleMemoryConfig
 
-        for model in (MINIMAX_MODEL_FLASH, MINIMAX_MODEL_M3, MINIMAX_MODEL_M2_7,
+        for model in (MINIMAX_MODEL_M4, MINIMAX_MODEL_M3, MINIMAX_MODEL_M2_7,
                       MINIMAX_MODEL_M2_7_HS, "custom-model"):
             with self.subTest(model=model):
                 config = TeleMemoryConfig(llm={
