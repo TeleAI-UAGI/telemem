@@ -56,6 +56,12 @@ added baselines, and expanded disclosures — is being coordinated with the
 broader TeleAI team and tracked in
 [issue #10](https://github.com/TeleAI-UAGI/telemem/issues/10).
 
+**ZH-4O and the package.** This repository does not yet include a ZH-4O run through the
+`telemem` package.
+[`eval_package.py`](https://github.com/TeleAI-UAGI/telemem/blob/main/baselines/telemem/eval_package.py)
+runs one, with the same rounds, answer prompt and scoring as the research evaluation in
+`baselines/telemem/eval.py`.
+
 ## Roadmap
 
 | Stage | What | Status |

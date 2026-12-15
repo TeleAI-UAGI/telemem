@@ -60,12 +60,14 @@ Every output also records `dataset`, `dataset_sha256` and `subset` (the `--limit
 or `null` for the full file), the system's own setting (`top_k`, `grep_char_budget` or
 `context_char_budget`) and `harness_revision`. The revision goes up whenever the text a
 system puts in front of the answer model changes. Only compare results that have the same
-revision; an output without the field is revision 1.
+revision, unless the table below says the system did not change between them; an output
+without the field is revision 1. `telemem` outputs also record `telemem_version`.
 
 | Revision | Change |
 | -------- | ------ |
 | 1 | Up to commit `f11d21c` |
 | 2 | `telemem` ingests every round instead of one memory per session. `telemem` and `grep` are shown session dates, as `full-context` already was. `grep` skips a turn that does not fit its budget instead of stopping there. The answer prompt no longer calls the context "most relevant first", which was true only of `telemem` |
+| 3 | `telemem` only: the package summarises a whole round, where it used to summarise the round's last message with the user's message as context. `full-context` and `grep` are unchanged from revision 2 |
 
 The judge audit writes `gold_acceptance` and `wrong_but_topical_acceptance` overall and
 `by_type`, and `pairs` lists both verdicts for every question, so any acceptance can be
@@ -75,10 +77,10 @@ has to accept both, and they would be counted against it.
 
 ## How TeleMem is fed
 
-`TeleMemory` summarises one turn per call: the last message it is given, with the messages
-before it as context. The harness therefore splits each session into
-rounds (a user message and the replies to it) and passes every round, with up to three
-earlier rounds as context, through `add_batch(..., user_id="user")`. That writes the user's
+`add_batch()` writes one summary per chunk: the chunk's last round (a user turn and the
+replies to it), with the rounds before it as context. The harness therefore passes every
+round of a session, with up to three earlier rounds as context
+(`telemem.utils.chunk_with_context`), through `add_batch(..., user_id="user")`. That writes the user's
 character memories and the shared `events` memories, which `search()` reads together. Each
 question gets a fresh store. The session date is stored with every memory and shown next
 to it in the answer prompt.

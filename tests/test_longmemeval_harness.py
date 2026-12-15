@@ -27,6 +27,7 @@ sys.path.insert(
 )
 
 import run_telemem as harness  # noqa: E402
+from telemem.utils import chunk_with_context, split_rounds  # noqa: E402
 
 
 class StubClient:
@@ -171,33 +172,6 @@ def turns(*roles):
     return [{"role": role, "content": f"{role} message {i}"} for i, role in enumerate(roles)]
 
 
-class TestRounds(unittest.TestCase):
-    def test_no_message_is_dropped(self):
-        for roles in (("user", "assistant") * 3, ("assistant", "user", "assistant"),
-                      ("user", "assistant", "user"), ("user",), ("user", "user", "assistant"),
-                      ("assistant", "assistant")):
-            messages = turns(*roles)
-            rounds = harness.split_rounds(messages)
-            self.assertEqual([m for r in rounds for m in r], messages, roles)
-
-    def test_a_round_starts_at_each_user_message(self):
-        rounds = harness.split_rounds(turns("assistant", "user", "assistant", "user"))
-        self.assertEqual([[m["role"] for m in r] for r in rounds],
-                         [["assistant"], ["user", "assistant"], ["user"]])
-
-    def test_every_round_ends_exactly_one_chunk(self):
-        messages = turns(*("user", "assistant") * 6)
-        chunks = harness.round_chunks(messages)
-        self.assertEqual([c[-1] for c in chunks], messages[1::2])
-        self.assertEqual(max(len(c) for c in chunks), 2 * (harness.CONTEXT_ROUNDS + 1))
-
-    def test_same_chunks_as_telemem_on_alternating_sessions(self):
-        from telemem.utils import chunk_with_context
-        messages = turns(*("user", "assistant") * 6)
-        self.assertEqual(harness.round_chunks(messages),
-                         chunk_with_context(messages, window_size=harness.CONTEXT_ROUNDS))
-
-
 class RecordingMemory:
     """TeleMemory stand-in that records add_batch() and search() calls."""
 
@@ -236,9 +210,13 @@ class TestTeleMemIngestion(unittest.TestCase):
         memory = RecordingMemory()
         _, _, _, meta = self.retrieve(memory)
         self.assertEqual(len(memory.batches), 2)  # the empty session is skipped
-        closing = [chunk[-1] for batch in memory.batches for chunk in batch["chunks"]]
+        chunks = [chunk for batch in memory.batches for chunk in batch["chunks"]]
         sessions = [s for s in self.INSTANCE["haystack_sessions"] if s]
-        self.assertEqual(closing, [r[-1] for s in sessions for r in harness.split_rounds(s)])
+        rounds = [r for s in sessions for r in split_rounds(s)]
+        # one chunk per round, the round last and at most three rounds before it
+        self.assertEqual([c[-len(r):] for c, r in zip(chunks, rounds)], rounds)
+        self.assertEqual(chunks, [c for s in sessions for c in chunk_with_context(s, window_size=3)])
+        self.assertEqual(sum(len(r) for r in rounds), sum(len(s) for s in sessions))
         self.assertEqual(meta["rounds_ingested"], 5 + 3)
         self.assertEqual(meta["memories_stored"], 5 + 3)
 
@@ -273,9 +251,9 @@ class TestTeleMemIngestion(unittest.TestCase):
         self.assertEqual(telemem_log.handlers, handlers)
 
     def test_real_pipeline_summarises_every_round_in_both_scopes(self):
-        """Through TeleMemory.add_batch itself (fake LLM and store): the message a
-        memory is written about is the closing message of each round, once for the
-        user's profile and once for the shared events."""
+        """Through TeleMemory.add_batch itself (fake LLM and store): every round is
+        summarised as a whole, once for the user's profile and once for the shared
+        events."""
         from test_contract import FakeLLM, make_memory
         llm = FakeLLM()
         memory = make_memory(llm)
@@ -287,8 +265,9 @@ class TestTeleMemIngestion(unittest.TestCase):
                                   call["messages"][1]["content"], re.S).group(1)
                 summarised[block.strip()] += 1
         sessions = [s for s in self.INSTANCE["haystack_sessions"] if s]
-        closing = [r[-1] for s in sessions for r in harness.split_rounds(s)]
-        self.assertEqual(summarised, Counter({f"{m['role']}: {m['content']}": 2 for m in closing}))
+        rounds = [r for s in sessions for r in split_rounds(s)]
+        self.assertEqual(summarised, Counter(
+            {"\n".join(f"{m['role']}: {m['content']}" for m in r): 2 for r in rounds}))
         self.assertEqual({c["metadata"]["user_id"] for c in memory.created}, {harness.TELEMEM_USER, "events"})
         self.assertEqual({c["metadata"]["session_date"] for c in memory.created},
                          {"2023/01/01 (Sun) 10:00", "2023/03/01 (Wed) 08:00"})
@@ -302,6 +281,8 @@ class TestTeleMemIngestion(unittest.TestCase):
         summary = harness.summarize([[dict(row, ingest_errors=3), dict(row, ingest_errors=0)]], args)
         self.assertEqual((summary["ingest_errors_n"], summary["avg_rounds_ingested"],
                           summary["avg_memories_stored"], summary["top_k"]), (3, 240.0, 400.0, 10))
+        import telemem
+        self.assertEqual(summary["telemem_version"], telemem.__version__)
 
 
 class TestGrep(unittest.TestCase):
