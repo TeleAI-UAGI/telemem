@@ -13,6 +13,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   loses it. `--max-retries` (default 5) sets how often a request is retried.
 
 ### Fixed
+- `add_batch()` raised `TypeError` whenever a flush had to merge similar memories
+  (two new ones, or a new one and a stored one, at or above
+  `similarity_threshold`): `_flush_buffer` passed a keyword argument that
+  `get_update_memory_prompt` did not have. Inside the batch the error was logged
+  and that flush was abandoned part-way; at the end of the batch it was raised to
+  the caller. The bug is in releases 1.3.0 through 1.10.1.
 - LongMemEval harness (`baselines/longmemeval/`), three defects found by checking
   it against the official `longmemeval_s_cleaned.json`:
   - `--system full-context` truncated every LongMemEval-S history, because
