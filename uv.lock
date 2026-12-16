@@ -1881,7 +1881,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.0.0,<3" },
     { name = "mcp", marker = "extra == 'all'", specifier = ">=2.0.0,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.0.0,<3" },
-    { name = "mem0ai", specifier = ">=2.0,<2.1" },
+    { name = "mem0ai", specifier = ">=2.0.5,<2.1" },
     { name = "nano-vectordb", marker = "extra == 'all'" },
     { name = "nano-vectordb", marker = "extra == 'video'" },
     { name = "numpy" },

@@ -36,7 +36,7 @@ python -m telemem.mcp                            # equivalent module form
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TELEMEM_CONFIG` | – | Path to a TeleMem YAML/JSON config file. Without it, TeleMem's default configuration is used (OpenAI models, local vector store), which needs `OPENAI_API_KEY`. |
+| `TELEMEM_CONFIG` | – | Path to a TeleMem YAML/JSON config file. Without it, TeleMem's default configuration is used (OpenAI `gpt-6-luna` and `text-embedding-3-small`, local vector store), which needs `OPENAI_API_KEY`. |
 | `TELEMEM_DEFAULT_USER_ID` | `telemem-mcp` | Memory scope used when a tool call provides no `user_id`/`agent_id`/`run_id`. |
 
 The TeleMem `Memory` instance is created lazily on the first tool call, so the server starts

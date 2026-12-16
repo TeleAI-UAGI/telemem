@@ -266,7 +266,7 @@ for hit in results["results"]:   # same result shape as mem0
     print(hit["memory"])
 ```
 
-`Memory()` uses the default provider settings inherited from `mem0ai`. To use the repository's local Qwen + FAISS configuration, load `config/config.yaml` explicitly:
+`Memory()` with no config uses OpenAI and needs `OPENAI_API_KEY`: `gpt-6-luna` writes the summaries and `text-embedding-3-small` the embeddings. To use the repository's local Qwen + FAISS configuration, load `config/config.yaml` explicitly:
 
 ```python
 from telemem.utils import load_config

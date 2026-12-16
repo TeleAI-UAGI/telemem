@@ -270,7 +270,7 @@ for hit in results["results"]:   # 与 mem0 相同的返回结构
     print(hit["memory"])
 ```
 
-`Memory()` 会使用 `mem0ai` 继承而来的默认 provider 配置。如果需要使用本仓库提供的本地 Qwen + FAISS 配置，请显式加载 `config/config.yaml`：
+未传入配置时，`Memory()` 使用 OpenAI，需要设置 `OPENAI_API_KEY`：摘要由 `gpt-6-luna` 生成，向量由 `text-embedding-3-small` 生成。如果需要使用本仓库提供的本地 Qwen + FAISS 配置，请显式加载 `config/config.yaml`：
 
 ```python
 from telemem.utils import load_config

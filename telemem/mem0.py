@@ -1,5 +1,5 @@
 import mem0
-from telemem.configs import TeleMemoryConfig
+from telemem.configs import TeleMemoryConfig, apply_llm_defaults
 from telemem.utils import (
     load_config,
     parse_messages,
@@ -59,7 +59,10 @@ def _import_mm():
     return MMCoreAgent, process_video, init_single_video_db, decode_video_to_frames
 
 class TeleMemory(mem0.Memory):
-    def __init__(self, config: TeleMemoryConfig = TeleMemoryConfig()):
+    def __init__(self, config: Optional[TeleMemoryConfig] = None):
+        if config is None:
+            config = TeleMemoryConfig()
+        apply_llm_defaults(config)
         super().__init__(config)
         self.buffer_size = self.config.buffer_size
         self.similarity_threshold = self.config.similarity_threshold

@@ -33,31 +33,31 @@ pytest tests/test_basic.py -v
 
 ---
 
-### 2. `test_telemem.py` - 完整功能测试
+### 2. `test_telemem.py` - 在线测试（真实 LLM 与向量模型）
 
-**需要 API key** 的完整功能测试，包括：
-- 所有基础测试内容
-- ✅ `add()` 方法测试
-- ✅ `search()` 方法测试
-- ✅ 返回值格式验证
-- ✅ 边界情况测试
+**需要 API key，会产生少量费用**（一次完整运行约 20 次 LLM 调用）。默认不会被收集，
+只有设置了 `TELEMEM_RUN_API_TESTS` 才会运行。内容包括：
+- ✅ `add()` 写入对话中的每一轮
+- ✅ `search()` 能检索到每条事实，且不会跨 `run_id`
+- ✅ `infer=False` 原样写入
+- ✅ `add_batch()` 写入各角色与 `events`
+
+每个测试都有断言：API 调用失败、默认模型失效或记忆没有写入时，测试会失败。
+每个测试使用独立的临时存储和独立的 `run_id`，不会写入默认存储。
 
 **运行方法**：
 ```bash
-# 首先设置 API key
+# 使用 TeleMem 的默认配置（OpenAI），与不传配置的 Memory() 和 MCP 服务器相同
 export OPENAI_API_KEY="your-api-key-here"
+TELEMEM_RUN_API_TESTS=1 pytest tests/test_telemem.py -v
 
-# 运行完整测试
-python3 tests/test_telemem.py
-
-# 或使用 pytest
-pytest tests/test_telemem.py -v
+# 使用其他 provider 的配置文件
+TELEMEM_RUN_API_TESTS=1 TELEMEM_CONFIG=config/config.ollama.yaml pytest tests/test_telemem.py -v
 ```
 
 **预期输出**：
 ```
-🎉 所有测试通过！
-总计: 8/8 通过
+5 passed
 ```
 
 ### 3. `test_mcp.py` - MCP 服务器测试
@@ -93,14 +93,14 @@ python3 tests/test_basic.py
 
 如果测试失败，请根据失败项检查包导出、配置或运行环境；该测试不依赖 API key。
 
-### 步骤 2：运行完整测试（需要 API key）
+### 步骤 2：运行在线测试（需要 API key）
 
 ```bash
 # 设置 OpenAI API key
 export OPENAI_API_KEY="sk-..."
 
-# 运行完整测试
-python3 tests/test_telemem.py
+# 运行在线测试
+TELEMEM_RUN_API_TESTS=1 pytest tests/test_telemem.py -v
 ```
 
 ---
@@ -109,16 +109,18 @@ python3 tests/test_telemem.py
 
 | 测试类别 | test_basic.py | test_telemem.py | 需要 API |
 |---------|--------------|-----------------|---------|
-| 导入测试 | ✅ | ✅ | ❌ |
-| 配置测试 | ✅ | ✅ | ❌ |
-| 实例化测试 | ✅ | ✅ | ❌ |
-| 包结构测试 | ✅ | ✅ | ❌ |
-| mm_utils 测试 | ✅ | ✅ | ❌ |
-| 兼容性测试 | ✅ | ✅ | ❌ |
+| 导入测试 | ✅ | ❌ | ❌ |
+| 配置测试 | ✅ | ❌ | ❌ |
+| 实例化测试 | ✅ | ❌ | ❌ |
+| 包结构测试 | ✅ | ❌ | ❌ |
+| mm_utils 测试 | ✅ | ❌ | ❌ |
+| 兼容性测试 | ✅ | ❌ | ❌ |
 | add 方法测试 | ❌ | ✅ | ✅ |
 | search 方法测试 | ❌ | ✅ | ✅ |
-| 返回值验证 | ❌ | ✅ | ✅ |
-| 边界情况测试 | ❌ | ✅ | ✅ |
+| add_batch 方法测试 | ❌ | ✅ | ✅ |
+| 默认模型可用性 | ❌ | ✅ | ✅ |
+
+`add()`、`add_batch()`、`search()` 的行为约定另有离线测试 `test_contract.py`，默认模型的配置有离线测试 `test_default_llm.py`。
 
 ---
 
@@ -192,32 +194,22 @@ export OPENAI_BASE_URL="..."
 
 ### 添加新测试
 
-1. 在 `test_telemem.py` 中添加新测试函数：
+在 `test_telemem.py` 中添加新的测试函数，使用文件里的 `memory`、`run_id`、`errors` 三个 fixture，并用 `assert` 判断结果：
 ```python
-def test_your_feature():
+def test_your_feature(memory, run_id, errors):
     """测试你的功能"""
-    print_section("测试: 你的功能")
+    memory.add(messages=conversation(), user_id=USER, run_id=run_id)
 
-    try:
-        # 你的测试代码
-        print_success("测试通过")
-        return True
-    except Exception as e:
-        print_error(f"测试失败: {e}")
-        return False
+    hits = texts(memory.search("小林住在哪个城市？", user_id=USER, run_id=run_id, limit=3))
+    assert any("杭州" in text for text in hits)
+    assert errors == []
 ```
 
-2. 在 `main()` 函数中注册测试：
-```python
-tests = [
-    # ... 其他测试
-    ("你的功能", test_your_feature),
-]
-```
+不要用 `return True/False` 表示结果：pytest 不检查返回值，这样的测试永远不会失败。
 
-3. 运行测试：
+运行测试：
 ```bash
-python3 tests/test_telemem.py
+TELEMEM_RUN_API_TESTS=1 pytest tests/test_telemem.py -v
 ```
 
 ### 使用 pytest
@@ -234,7 +226,7 @@ pytest tests/ -v
 pytest tests/test_basic.py -v
 
 # 运行特定测试函数
-pytest tests/test_telemem.py::test_add_return_format -v
+TELEMEM_RUN_API_TESTS=1 pytest tests/test_telemem.py::test_add_stores_every_round -v
 ```
 
 ---
@@ -258,15 +250,16 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: |
-          pip install -e .
+          pip install -e . pytest
       - name: Run basic tests
         run: |
           python3 tests/test_basic.py
-      - name: Run full tests
+      - name: Run live tests
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TELEMEM_RUN_API_TESTS: "1"
         run: |
-          python3 tests/test_telemem.py
+          pytest tests/test_telemem.py -v
 ```
 
 ---

@@ -3,6 +3,32 @@ from pydantic import Field
 from typing import Optional, List, Dict
 import os
 
+# The LLM model TeleMem uses when an OpenAI config names none. mem0's own
+# default (gpt-5-mini) was shut down by OpenAI on 2026-12-11.
+DEFAULT_OPENAI_LLM_MODEL = "gpt-6-luna"
+
+
+def apply_llm_defaults(config) -> None:
+    """Give an OpenAI LLM config that names no model TeleMem's default model.
+
+    The config is changed in place. A configured model, and every other
+    provider, is left alone.
+
+    Current OpenAI models reject the ``max_tokens`` parameter, which mem0 2.0.x
+    sends to any model it does not treat as a reasoning model. The default model
+    is therefore marked ``is_reasoning_model``, so that mem0 sends it the
+    messages and no sampling parameters, unless the config says otherwise.
+    """
+    llm = getattr(config, "llm", None)
+    if llm is None or llm.provider != "openai":
+        return
+    settings = dict(llm.config or {})
+    if settings.get("model"):
+        return
+    settings["model"] = DEFAULT_OPENAI_LLM_MODEL
+    settings.setdefault("is_reasoning_model", True)
+    llm.config = settings
+
 
 class TeleMemoryConfig(BaseMemoryConfig):
     buffer_size: int = Field(
