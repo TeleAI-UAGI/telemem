@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-16
+
 ### Fixed
 - `telemem.Memory()` with no config, and the MCP server started without
   `TELEMEM_CONFIG`, could not make an LLM call. They used mem0's built-in default
