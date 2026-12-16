@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.11.2] - 2026-12-16
+
 ### Fixed
 - `add()` on an ordinary user/assistant chat could lose rounds, or store
   memories saying the profile was "not mentioned". The summary prompt names

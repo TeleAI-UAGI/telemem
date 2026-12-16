@@ -15,7 +15,7 @@ from .configs import TeleMemoryConfig
 from .mem0 import TeleMemory
 from .mem0 import TeleMemory as Memory
 
-__version__ = "1.11.1"
+__version__ = "1.11.2"
 
 # Everything mem0 exposes, with TeleMem's classes layered on top.
 __all__ = sorted(
