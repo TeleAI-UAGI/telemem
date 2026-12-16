@@ -5,6 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `telemem.Memory()` with no config, and the MCP server started without
+  `TELEMEM_CONFIG`, could not make an LLM call. They used mem0's built-in default
+  model, `gpt-5-mini`, which OpenAI shut down on 2026-12-11. An OpenAI LLM config
+  that names no model now gets TeleMem's own default, `gpt-6-luna`
+  (`telemem.configs.DEFAULT_OPENAI_LLM_MODEL`), marked `is_reasoning_model` so that
+  mem0 does not send it the `max_tokens` parameter it rejects. A configured model,
+  and every other provider, is left alone.
+- `TeleMemory()` instances created with no config no longer share one config
+  object.
+- The live tests (`tests/test_telemem.py`, run with `TELEMEM_RUN_API_TESTS=1`)
+  could not fail: their functions returned `True`/`False`, so pytest reported them
+  as passed whatever the API answered. They are rewritten with assertions, take
+  their configuration from `TELEMEM_CONFIG` (TeleMem's default without it) and use
+  a temporary store per test.
+
+### Changed
+- Requires `mem0ai>=2.0.5` (was `>=2.0`). The default model needs the
+  `is_reasoning_model` LLM setting, which mem0 introduced in 2.0.5.
+- Docs: the providers page names the default OpenAI models and says how to
+  configure another OpenAI model.
+- The LangChain and LlamaIndex examples use `gpt-6-luna`. OpenAI shuts down
+  `gpt-4.1-mini`, which they named, on 2027-01-14.
+
 ## [1.11.0] - 2026-12-15
 
 ### Added

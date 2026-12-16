@@ -62,7 +62,7 @@ def chat(llm, memory, user_input: str) -> str:
 
 
 def main():
-    llm = ChatOpenAI(model="gpt-4.1-mini")
+    llm = ChatOpenAI(model="gpt-6-luna")
     memory = make_memory()
 
     print(chat(llm, memory, "Hi! I commute by subway on Line 2 from Civic Center Station."))
