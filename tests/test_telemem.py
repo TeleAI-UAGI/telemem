@@ -14,7 +14,7 @@ provider, point ``TELEMEM_CONFIG`` at its config file:
 
 Every test gets a store of its own in a temporary directory and a run id of
 its own, so nothing is written to the default store and tests do not see each
-other's memories. A full run is about 20 LLM calls.
+other's memories. A full run is about 25 LLM calls.
 
 The offline checks of imports, configuration and the package layout are in
 ``test_basic.py``.
@@ -107,6 +107,20 @@ def test_add_stores_every_round(memory, run_id, errors):
 
 def test_search_finds_each_fact(memory, run_id, errors):
     memory.add(messages=conversation(), user_id=USER, run_id=run_id)
+
+    for _, _, question, word in FACTS:
+        hits = texts(memory.search(question, user_id=USER, run_id=run_id, limit=3))
+        assert any(word in text for text in hits), f"{question!r} did not retrieve {word!r}: {hits}"
+    assert errors == []
+
+
+def test_plain_chat_is_stored_under_the_user(memory, run_id, errors):
+    """An ordinary user/assistant chat never names the profile: add() takes the
+    `user` speaker to be `user_id`, and no round is lost for want of a name."""
+    for said, reply, _, _ in FACTS:
+        result = memory.add(messages=[{"role": "user", "content": said}, {"role": "assistant", "content": reply}],
+                            user_id=USER, run_id=run_id)
+        assert texts(result), f"nothing was stored for {said!r}"
 
     for _, _, question, word in FACTS:
         hits = texts(memory.search(question, user_id=USER, run_id=run_id, limit=3))

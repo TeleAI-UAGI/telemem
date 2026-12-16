@@ -92,8 +92,25 @@ def get_recent_messages_prompt(parsed_messages, context_messages):
 '''.strip()
     return system_prompt, user_prompt
 
-def get_person_prompt(parsed_messages, context_messages, target_character):
+def mentions_speaker(messages, name):
+    """Whether `name` appears in the dialogue as the summary prompt shows it:
+    in a message, or as the role label of a line ("user", "assistant", "system")."""
+    return str(name).casefold() in parse_messages(messages).casefold()
+
+
+def get_person_prompt(parsed_messages, context_messages, target_character, target_is_user=False):
+    """The prompt that summarises a round for one character's profile.
+
+    `target_is_user` adds a note that the character is the `user` speaker. It is
+    for a dialogue that never names the character, where the model could not
+    otherwise tell which speaker the profile belongs to.
+    """
     system_prompt = "你是一个有帮助的助手。"
+    speaker_note = (
+        f"\n说明：对话中没有出现“{target_character}”这个名字。“{target_character}”就是对话中的 user，"
+        "即以“user:”开头发言的一方；以“assistant:”开头的是与其对话的另一方。\n"
+        if target_is_user else ""
+    )
     user_prompt = f'''
 在对话区中，我会提供一轮新的对话以及这轮对话之前的若干轮上下文。
 你的任务是：**聚焦于“{target_character}”这个角色**，从这轮对话中抽取以下四类关键信息：
@@ -114,7 +131,7 @@ def get_person_prompt(parsed_messages, context_messages, target_character):
 }}
 
 目标角色：{target_character}
-
+{speaker_note}
 格式区{{
 这段内容的摘要是：
 [具体摘要内容]

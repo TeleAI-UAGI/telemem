@@ -404,7 +404,7 @@ def add(
 #### 🔁 Internal Workflow of `add()`
 
 1. **Round splitting**: The dialogue is split into rounds, each a user turn and the replies to it. Every round is ingested, so a list of N rounds costs about N summarization calls and N merge calls.
-2. **Summarization**: Each round is summarized with up to three earlier rounds as context: from the perspective of the character named by `user_id` (actions, preferences, relationships), or as a shared event when `user_id` is omitted. `add_batch()` does both in one call: a pass for every listed character plus a shared `"events"` pass.
+2. **Summarization**: Each round is summarized with up to three earlier rounds as context: from the perspective of the character named by `user_id` (actions, preferences, relationships), or as a shared event when `user_id` is omitted. If the messages never mention the `user_id`, as in an ordinary user/assistant chat, `add()` takes the `user` speaker to be that character. `add_batch()` does both in one call: a pass for every listed character plus a shared `"events"` pass.
 3. **Vectorization & similarity search**: Generate embeddings and retrieve existing similar memories.
 4. **Merging**: An LLM decides what to store against the similar memories. `add_batch()` buffers new memories and, when the buffer threshold is reached, **semantically merges** each cluster of similar ones.
 5. **Persistence**: Memories are written to the configured vector store (FAISS in the shipped configs), and each change is recorded in the history database.

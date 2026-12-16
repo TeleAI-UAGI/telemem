@@ -36,6 +36,14 @@ the last message of the list was summarized and everything before it was context
 one conversation into **multiple character profiles plus the shared `"events"` scope in a
 single call**, use `add_batch()` (or `batch=True`).
 
+**Who `user_id` is.** A summary is written from the perspective of the character named by
+`user_id`, and the model finds that character in the dialogue by name. An ordinary
+user/assistant chat never mentions it, so when the `messages` of a call do not contain the
+`user_id`, `add()` tells the model that the `user` speaker is that character. If the profile
+belongs to someone else in the dialogue, name the speakers in the text (for example
+`"Jordan: ..."`). `add_batch()` makes no such assumption, because it can profile several
+characters at once.
+
 ## add_batch()
 
 ```python

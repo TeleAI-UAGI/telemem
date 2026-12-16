@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `add()` on an ordinary user/assistant chat could lose rounds, or store
+  memories saying the profile was "not mentioned". The summary prompt names
+  `user_id` as the character to focus on, and nothing in such a chat says who
+  that is. When the `messages` of a call never mention the `user_id`, `add()` now
+  tells the model that the `user` speaker is that character. Nothing changes for
+  a dialogue that names the profile anywhere, a `user_id` that is itself a role
+  name (`"user"`), `add_batch()`, or a `prompt` override.
+
 ## [1.11.1] - 2026-12-16
 
 ### Fixed

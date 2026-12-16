@@ -35,9 +35,10 @@ pytest tests/test_basic.py -v
 
 ### 2. `test_telemem.py` - 在线测试（真实 LLM 与向量模型）
 
-**需要 API key，会产生少量费用**（一次完整运行约 20 次 LLM 调用）。默认不会被收集，
+**需要 API key，会产生少量费用**（一次完整运行约 25 次 LLM 调用）。默认不会被收集，
 只有设置了 `TELEMEM_RUN_API_TESTS` 才会运行。内容包括：
 - ✅ `add()` 写入对话中的每一轮
+- ✅ 普通 user/assistant 对话（文本中不出现名字）也能写入并检索
 - ✅ `search()` 能检索到每条事实，且不会跨 `run_id`
 - ✅ `infer=False` 原样写入
 - ✅ `add_batch()` 写入各角色与 `events`
@@ -57,7 +58,7 @@ TELEMEM_RUN_API_TESTS=1 TELEMEM_CONFIG=config/config.ollama.yaml pytest tests/te
 
 **预期输出**：
 ```
-5 passed
+6 passed
 ```
 
 ### 3. `test_mcp.py` - MCP 服务器测试

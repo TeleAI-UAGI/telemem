@@ -5,6 +5,7 @@ from telemem.utils import (
     parse_messages,
     get_recent_messages_prompt,
     get_person_prompt,
+    mentions_speaker,
     get_update_memory_prompt,
     extract_events_from_text,
     merge_consecutive_messages,
@@ -346,8 +347,18 @@ class TeleMemory(mem0.Memory):
         # Every round is ingested, oldest first, so a later round's merge step
         # sees the memories the earlier rounds stored.
         returned_memories = []
+        # A plain user/assistant chat never names the profile it is stored under,
+        # so the summary prompt could not tell which speaker `user_id` is. As in
+        # mem0, it is the user. A dialogue that names the profile anywhere is left
+        # alone: there the profile may be either speaker.
+        user_is_speaker = (
+            bool(user_id)
+            and any(m.get("role") == "user" for m in messages if isinstance(m, dict))
+            and not mentions_speaker(messages, user_id)
+        )
         for chunk in chunk_with_context(messages):
-            mem_buffer = self._extract_summary_from_messages(user_id, chunk, metadata, filters, infer, prompt=prompt)
+            mem_buffer = self._extract_summary_from_messages(
+                user_id, chunk, metadata, filters, infer, prompt=prompt, user_is_speaker=user_is_speaker)
             returned_memories.extend(self._sync_memory_to_vector_store(mem_buffer, metadata, filters, infer))
         return {"results": returned_memories}
 
@@ -486,7 +497,8 @@ class TeleMemory(mem0.Memory):
 
         return {"results": returned_memories}
 
-    def _extract_summary_from_messages(self, user_id, messages, metadata, filters, infer, prompt=None):
+    def _extract_summary_from_messages(self, user_id, messages, metadata, filters, infer, prompt=None,
+                                       user_is_speaker=False):
         # The round to summarise is the last one (the user turn and its replies);
         # the rounds before it are context.
         rounds = split_rounds(messages)
@@ -502,7 +514,8 @@ class TeleMemory(mem0.Memory):
         elif user_id is None:
             system_prompt, user_prompt = get_recent_messages_prompt(parsed_messages, context_messages)
         else:
-            system_prompt, user_prompt = get_person_prompt(parsed_messages, context_messages, user_id)
+            system_prompt, user_prompt = get_person_prompt(parsed_messages, context_messages, user_id,
+                                                           target_is_user=user_is_speaker)
 
         response = self.llm.generate_response(
             messages=[

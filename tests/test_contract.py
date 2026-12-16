@@ -14,7 +14,7 @@ import pytest
 
 from telemem import TeleMemory
 from telemem.mem0 import Mem0ValidationError
-from telemem.utils import chunk_with_context, split_rounds
+from telemem.utils import chunk_with_context, get_person_prompt, split_rounds
 
 
 DEFAULT_SUMMARY = "这段内容的摘要是：\n[小明说他每天坐地铁二号线上班。]"
@@ -384,3 +384,85 @@ def test_mem0_telemetry_is_opt_in():
         from mem0.memory import telemetry
 
         assert telemetry.MEM0_TELEMETRY is False
+
+
+# ------------------------------------------- who the profile is, in add()
+
+PLAIN_CHAT = [
+    {"role": "user", "content": "I moved to Hangzhou last week."},
+    {"role": "assistant", "content": "Congratulations on the move!"},
+    {"role": "user", "content": "I also adopted a cat."},
+    {"role": "assistant", "content": "What is the cat called?"},
+]
+
+SPEAKER_NOTE = "就是对话中的 user"
+
+
+def _person_prompts(llm):
+    return [c["messages"][1]["content"] for c in llm.calls if c["response_format"] is None]
+
+
+def test_add_says_the_profile_is_the_user_when_the_dialogue_never_names_it():
+    """An ordinary user/assistant chat gives the model no way to tell who
+    `user_id` is, so add() says it: the profile is the `user` speaker."""
+    llm = FakeLLM()
+    make_memory(llm=llm).add(PLAIN_CHAT, user_id="小林")
+    prompts = _person_prompts(llm)
+    assert len(prompts) == 2
+    assert all(SPEAKER_NOTE in p and "“小林”" in p for p in prompts)
+
+
+def test_add_leaves_the_prompt_alone_when_the_dialogue_names_the_profile():
+    named = [
+        {"role": "user", "content": "Jordan, did you take the subway today?"},
+        {"role": "assistant", "content": "Yes, James, Line 2 as usual."},
+    ]
+    llm = FakeLLM()
+    make_memory(llm=llm).add(named, user_id="Jordan")
+    parsed = "user: Jordan, did you take the subway today?\nassistant: Yes, James, Line 2 as usual.\n"
+    assert _person_prompts(llm) == [get_person_prompt(parsed, "", "Jordan")[1]]
+    assert SPEAKER_NOTE not in _person_prompts(llm)[0]
+
+
+def test_a_name_anywhere_in_the_call_counts_for_every_round():
+    """The profile is named in the first round only: no round gets the note,
+    because the profile may be either speaker."""
+    messages = [
+        {"role": "user", "content": "Jordan, did you take the subway today?"},
+        {"role": "assistant", "content": "Yes, Line 2 as usual."},
+    ] + [m for _ in range(5) for m in ({"role": "user", "content": "And tomorrow?"},
+                                        {"role": "assistant", "content": "The same."})]
+    llm = FakeLLM()
+    make_memory(llm=llm).add(messages, user_id="jordan")  # the match ignores case
+    prompts = _person_prompts(llm)
+    assert len(prompts) == 6
+    assert not any(SPEAKER_NOTE in p for p in prompts)
+
+
+def test_a_role_name_as_user_id_needs_no_note():
+    """`user_id="user"` (the LongMemEval harness) is already the label of its lines."""
+    llm = FakeLLM()
+    make_memory(llm=llm).add(PLAIN_CHAT, user_id="user")
+    assert not any(SPEAKER_NOTE in p for p in _person_prompts(llm))
+
+
+def test_no_note_without_a_user_message():
+    llm = FakeLLM()
+    make_memory(llm=llm).add([{"role": "assistant", "content": "Good morning."}], user_id="小林")
+    assert not any(SPEAKER_NOTE in p for p in _person_prompts(llm))
+
+
+def test_add_batch_never_adds_the_note():
+    """add_batch() can profile several characters at once, so it cannot say
+    which of them is the `user` speaker. Its prompts are unchanged."""
+    llm = FakeLLM()
+    make_memory(llm=llm).add_batch([PLAIN_CHAT[:2]], user_id=["小林", "阿青"], run_id="r1")
+    assert _person_prompts(llm)
+    assert not any(SPEAKER_NOTE in p for p in _person_prompts(llm))
+
+
+def test_a_prompt_override_is_passed_through_without_the_note():
+    llm = FakeLLM()
+    make_memory(llm=llm).add(PLAIN_CHAT[:2], user_id="小林", prompt="Extract facts.")
+    assert llm.calls[0]["messages"][0]["content"] == "Extract facts."
+    assert SPEAKER_NOTE not in llm.calls[0]["messages"][1]["content"]
