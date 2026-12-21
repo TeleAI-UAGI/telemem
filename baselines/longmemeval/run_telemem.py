@@ -365,7 +365,9 @@ def run_seed(instances, args, client, seed):
             question_date=inst.get("question_date", "unknown"),
             question=inst["question"],
         ), tokens, "answer")
-        correct = judge(client, args.judge_model or args.answer_model, inst, hypothesis, tokens)
+        # No answer is a wrong answer; a judge asked about an empty one may say otherwise.
+        correct = bool(hypothesis) and judge(
+            client, args.judge_model or args.answer_model, inst, hypothesis, tokens)
         results.append({
             "question_id": inst["question_id"],
             "question_type": inst.get("question_type", "unknown"),
@@ -482,6 +484,77 @@ def validate_judge(instances, args, client):
     return summary
 
 
+# How an answer says it has nothing to go on. The answer prompt asks for "you don't
+# have that information"; the rest are the usual variants.
+_ABSTAINS = re.compile(
+    r"\bi (?:don't|do not) have\b|\bno (?:relevant |specific )?information\b|\bnot enough information\b"
+    r"|\b(?:is|was|are|were) not mentioned\b|\b(?:cannot|can't|unable to|not possible to) (?:find|determine)\b")
+
+SHORT_GOLD_WORDS = 4         # a gold answer this short can be looked for word for word
+BARE_ABSTENTION_WORDS = 12   # an abstention this short says nothing else
+# Shares of suspect verdicts above which a run's judged accuracy should not be reported.
+# Some rejections in the first check are right (the answer names the gold answer and
+# then asserts something else), so it gets more room than the second.
+MAX_GOLD_VERBATIM_REJECTED = 0.10
+MAX_BARE_ABSTENTION_ACCEPTED = 0.05
+
+
+def _plain(text):
+    """Lower-case words and numbers of `text`; punctuation, markdown and spacing dropped."""
+    return re.sub(r"[^a-z0-9$%:#']+", " ", str(text).lower().replace("\u2019", "'")).strip()
+
+
+def judge_checks(rows):
+    """Two checks of a judge's verdicts on the answers a run produced, with no model.
+
+    --validate-judge shows the judge bare gold answers, so it cannot tell how the
+    judge treats the sentences a system writes. Both checks look at answerable
+    questions (abstention questions are left out):
+
+    - gold_verbatim: the gold answer is short and the answer states it word for
+      word without also abstaining. A sound judge accepts nearly all of these.
+      Questions that contain their own gold answer ("A or B?") are left out,
+      since an answer can repeat the words and still pick the other one.
+    - bare_abstention: the answer only says it has no information. A sound judge
+      accepts none of these.
+
+    Each lists the question ids that went the other way, to be read by hand.
+    """
+    verbatim, bare = [], []
+    for row in rows:
+        if is_abstention(row):
+            continue
+        gold, answer = _plain(row["gold_answer"]), _plain(row["hypothesis"])
+        abstains = bool(_ABSTAINS.search(answer))
+        if abstains and len(answer.split()) <= BARE_ABSTENTION_WORDS:
+            bare.append(row)
+        elif (gold and not abstains and len(gold.split()) <= SHORT_GOLD_WORDS
+                and f" {gold} " in f" {answer} "
+                and f" {gold} " not in f" {_plain(row['question'])} "):
+            verbatim.append(row)
+    rejected = [r["question_id"] for r in verbatim if not r["correct"]]
+    accepted = [r["question_id"] for r in bare if r["correct"]]
+    return {
+        "gold_verbatim": {"n": len(verbatim), "rejected": len(rejected), "rejected_ids": rejected},
+        "bare_abstention": {"n": len(bare), "accepted": len(accepted), "accepted_ids": accepted},
+    }
+
+
+def judge_check_warnings(checks):
+    """One sentence per check whose share of suspect verdicts is over its limit."""
+    warnings = []
+    verbatim, bare = checks["gold_verbatim"], checks["bare_abstention"]
+    if verbatim["rejected"] > MAX_GOLD_VERBATIM_REJECTED * verbatim["n"]:
+        warnings.append(
+            f"the judge rejected {verbatim['rejected']} of {verbatim['n']} answers that state a "
+            "short gold answer word for word; it is probably too strict for these answers")
+    if bare["accepted"] > MAX_BARE_ABSTENTION_ACCEPTED * bare["n"]:
+        warnings.append(
+            f"the judge accepted {bare['accepted']} of {bare['n']} answers to answerable "
+            "questions that only say there is no information; it is too lenient")
+    return warnings
+
+
 def select_subset(instances, limit, seed):
     """Stratified sample of `limit` instances, proportional by question_type.
 
@@ -559,6 +632,9 @@ def summarize(all_seed_results, args):
         "avg_search_secs": round(sum(r["search_secs"] for r in pooled) / max(len(pooled), 1), 4),
         "answer_model": args.answer_model,
         "judge_model": args.judge_model or args.answer_model,
+        # Answers with no text. They are scored wrong and the judge is not asked.
+        "empty_answers_n": sum(1 for r in pooled if not r["hypothesis"]),
+        "judge_checks": judge_checks(pooled),
         "telemem_config": args.telemem_config,
         "reporting_note": (
             "Charter: single-seed numbers are PRELIMINARY; do not claim a win over another "
@@ -644,6 +720,12 @@ def main():
             print(f"WARNING: TeleMem logged {summary['ingest_errors_n']} errors while ingesting; "
                   "each one can mean a round with no memory. See ingest_errors per question.",
                   file=sys.stderr)
+        if summary["empty_answers_n"]:
+            print(f"WARNING: {summary['empty_answers_n']} answers were empty and are scored as "
+                  "wrong. Report the count with the accuracy.", file=sys.stderr)
+        for warning in judge_check_warnings(summary["judge_checks"]):
+            print(f"WARNING: {warning}. Do not report the judged accuracy of this run; "
+                  "see summary.judge_checks.", file=sys.stderr)
 
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
