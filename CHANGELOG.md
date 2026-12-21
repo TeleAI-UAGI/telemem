@@ -5,6 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `add_batch()` could raise `AttributeError` while merging similar memories, and
+  then merge the same buffered memories again on the next call. This happened
+  when the model's merge reply held a summary that was not text, such as
+  `{"summary": null}`. Such a reply is now handled like any other failed merge:
+  the new memories are stored as they are and the buffer is emptied. `add()`
+  passed that summary on to the store; it now treats the reply as a failed
+  merge, which stores nothing, and it skips a blank summary as `add_batch()`
+  does.
+- `load_config()` rejected a config file whose extension was not lower case
+  (`CONFIG.YAML`), and failed with an unexplained `TypeError` on an empty YAML
+  file. The extension's case is now ignored, and a YAML file that is empty or
+  holds only comments gives the default configuration. A file whose top level
+  is not a mapping is refused with a `ValueError` that names the file.
+
 ## [1.11.2] - 2026-12-16
 
 ### Fixed

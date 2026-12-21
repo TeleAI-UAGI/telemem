@@ -7,6 +7,7 @@ from telemem.utils import (
     get_person_prompt,
     mentions_speaker,
     get_update_memory_prompt,
+    parse_stored_summaries,
     extract_events_from_text,
     merge_consecutive_messages,
     chunk_with_context,
@@ -17,7 +18,6 @@ from typing import Any, Dict, List, Optional
 import concurrent.futures
 import threading
 from copy import deepcopy
-import json
 import logging
 import os
 import warnings
@@ -199,13 +199,8 @@ class TeleMemory(mem0.Memory):
                     # extra_body={"chat_template_kwargs": {"enable_thinking": False}},
                 )
 
-                result = json.loads(response)
-                logger.debug("Memory fusion result: %s", result)
-                stored_summaries = [
-                    item["summary"]
-                    for item in result.get("stored_memories", [])
-                    if isinstance(item, dict) and isinstance(item.get("summary"), str)
-                ]
+                logger.debug("Memory fusion result: %s", response)
+                stored_summaries = parse_stored_summaries(response)
             except Exception as e:
                 logger.error(f"LLM fusion failed for cluster: {e}")
                 stored_summaries = new_summaries  # fallback
@@ -601,8 +596,7 @@ class TeleMemory(mem0.Memory):
                 response = ""
 
             try:
-                result = json.loads(response)
-                stored_summaries = [item["summary"] for item in result.get("stored_memories", [])]
+                stored_summaries = parse_stored_summaries(response)
 
             except Exception as e:
                 logger.error(f"Invalid JSON response: {e}")
