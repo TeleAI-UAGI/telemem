@@ -98,6 +98,9 @@ from telemem.utils import load_config
 config = load_config("config/config.yaml")   # returns TeleMemoryConfig
 ```
 
+The extension selects the format (`.yaml`, `.yml` or `.json`, in any case). A
+YAML file that is empty or holds only comments gives the defaults above.
+
 ## Telemetry
 
 TeleMem collects no telemetry of its own, and it **disables** the anonymized

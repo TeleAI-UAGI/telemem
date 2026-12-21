@@ -46,16 +46,28 @@ def _expand_environment(value: Any, config_path: Path) -> Any:
 
 
 def load_config(config_path: str) -> TeleMemoryConfig:
-    """Load a TeleMem YAML/JSON config and resolve its environment references."""
+    """Load a TeleMem YAML/JSON config and resolve its environment references.
+
+    The file extension selects the format, whatever its case. A YAML file that
+    is empty or holds only comments gives the default configuration.
+    """
     config_path = Path(config_path)
-    if config_path.suffix in {".yaml", ".yml"}:
+    suffix = config_path.suffix.lower()
+    if suffix in {".yaml", ".yml"}:
         with open(config_path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
-    elif config_path.suffix == ".json":
+        if data is None:  # an empty file, or one with only comments
+            data = {}
+    elif suffix == ".json":
         with open(config_path, "r", encoding="utf-8") as f:
             data = json.load(f)
     else:
         raise ValueError("Unsupported config file format. Use .yaml, .yml or .json")
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"{config_path} must hold a mapping of settings at its top level; "
+            f"found {type(data).__name__}"
+        )
     return TeleMemoryConfig(**_expand_environment(data, config_path))
 
 
@@ -167,6 +179,22 @@ def get_update_memory_prompt(new_mem_text, similar_mem_text):
 '''.strip()
 
     return system_prompt, user_prompt
+
+
+def parse_stored_summaries(response: str) -> List[str]:
+    """The summaries that a reply to `get_update_memory_prompt` says to keep.
+
+    Blank summaries are dropped, and a reply with no `stored_memories` keeps
+    nothing. Any other departure from the requested format raises, so that the
+    caller treats the reply as a failed merge instead of storing part of it.
+    """
+    result = json.loads(response)
+    summaries = [item["summary"] for item in result.get("stored_memories", [])]
+    for summary in summaries:
+        if not isinstance(summary, str):
+            raise ValueError(f"a stored memory's summary must be text, not {type(summary).__name__}")
+    return [summary for summary in summaries if summary.strip()]
+
 
 def extract_events_from_text(text: str) -> List[str]:
     """
