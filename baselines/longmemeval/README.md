@@ -14,7 +14,7 @@ leaderboard number but a *defensible* one.
 | ----------------- | --------- |
 | Baselines before architecture | `--system {telemem, full-context, grep}` — same answer model + prompt, different retrieval. If TeleMem doesn't beat both baselines, the table says so |
 | Hold the base model constant | One `--answer-model` and one answer prompt for every system, and every system is shown the session dates; numbers from other vendors' papers are never merged in |
-| Audited judge | Judge prompt published verbatim in `run_telemem.py`; `--validate-judge` feeds gold answers (must pass) and wrong-but-topical answers borrowed from another question of the same type (must fail), and reports both acceptance rates plus the two verdicts for every question |
+| Audited judge | Judge prompt published verbatim in `run_telemem.py`; `--validate-judge` feeds gold answers (must pass) and wrong-but-topical answers borrowed from another question of the same type (must fail), and reports both acceptance rates plus the two verdicts for every question. Every run then checks the judge's verdicts on its own answers (`judge_checks`) |
 | Multi-seed | `--seeds N` (≥5 for headline claims) → mean ± std |
 | Noise-floor awareness | Per-type Wilson 95% intervals in every summary; the reporting note forbids claiming wins across overlapping intervals |
 | Cost/latency first-class | Ingestion wall-clock, search latency, and token usage in every run |
@@ -75,6 +75,24 @@ traced. A wrong answer is never borrowed from a question with the same answer, a
 abstention question never gets another abstention as its wrong answer: a correct judge
 has to accept both, and they would be counted against it.
 
+The audit shows the judge bare gold answers, so it cannot tell how the judge treats the
+sentences a system writes. A judge can pass the audit and still reject "You stop checking
+email by 7 pm" against the gold answer "7 pm". Every run therefore reports two checks of
+the verdicts on its own answers, in `summary.judge_checks`. Neither needs a model, and both
+look only at answerable questions:
+
+- `gold_verbatim`: answers that state a short gold answer (four words at most) word for
+  word and do not abstain. `rejected` counts the ones the judge marked wrong. A few are
+  right to reject, because an answer can name the gold answer and assert something else;
+  above 10% the judge is too strict for these answers.
+- `bare_abstention`: answers that only say there is no information. `accepted` counts the
+  ones the judge marked correct. Above 5% the judge is too lenient.
+
+Each check lists the question ids that went the other way, to be read by hand. The run
+prints a warning when a check is over its limit, and its judged accuracy should then not
+be reported. `summary.empty_answers_n` counts answers with no text; they are scored as
+wrong without asking the judge.
+
 ## How TeleMem is fed
 
 `add_batch()` writes one summary per chunk: the chunk's last round (a user turn and the
@@ -121,6 +139,9 @@ API errors are retried `--max-retries` times (default 5) before the run stops.
 - The built-in judge is a simplified replication of LongMemEval's official evaluation.
   Output keeps `question_id` + `hypothesis`, so feed it to the official `evaluate_qa.py`
   for paper-grade numbers — and run `--validate-judge` for whichever judge you use.
+  The official script's judge is `gpt-4o`. Its prompts with another model are a different,
+  unaudited judge: check its labels the same way (`judge_checks()` in `run_telemem.py`
+  takes any list of results with a `correct` field).
 - Token usage covers answer/judge calls; TeleMem's internal summarization/clustering
   calls go through your configured LLM endpoint — meter them there for full-cost accounting.
 - The grep baseline is a simplified, non-agentic approximation of Letta's

@@ -20,6 +20,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   holds only comments gives the default configuration. A file whose top level
   is not a mapping is refused with a `ValueError` that names the file.
 
+### Changed
+- LongMemEval harness: every run now checks the judge's verdicts on its own
+  answers and reports the result as `summary.judge_checks`. The judge audit
+  (`--validate-judge`) shows the judge bare gold answers, so a judge could pass
+  it and still reject a sentence that states the gold answer, or accept an
+  answer that only says there is no information. The run warns when either
+  happens too often. An empty answer is scored as wrong without asking the
+  judge, and `summary.empty_answers_n` counts them. The harness revision is
+  unchanged: the text shown to the answer model is the same (refs #10).
+
 ## [1.11.2] - 2026-12-16
 
 ### Fixed

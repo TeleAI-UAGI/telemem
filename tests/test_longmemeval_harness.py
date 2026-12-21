@@ -77,6 +77,13 @@ def audit_instances():
     ]
 
 
+def result_row(**fields):
+    """A result as run_seed() writes it; `fields` override or add keys."""
+    return {"question_id": "q1", "question_type": "t", "question": "Where was it?",
+            "gold_answer": "Paris", "hypothesis": "It was in Paris.", "correct": True,
+            "ingest_secs": 0.0, "search_secs": 0.0, **fields}
+
+
 def audit_args():
     return argparse.Namespace(judge_seed=0, judge_model=None, answer_model="stub",
                               data="data/lme.json", limit=0, sample_seed=0)
@@ -155,7 +162,7 @@ class TestFullContext(unittest.TestCase):
     def test_summary_counts_capped_prompts(self):
         args = argparse.Namespace(system="full-context", data="d.json", limit=0, sample_seed=0,
                                   answer_model="m", judge_model=None, telemem_config=None)
-        row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0}
+        row = result_row()
         seeds = [[dict(row, context_truncated=True), dict(row, context_truncated=False)]]
         self.assertEqual(harness.summarize(seeds, args)["context_truncated_n"], 1)
         args.system, args.grep_char_budget = "grep", 40_000
@@ -276,8 +283,7 @@ class TestTeleMemIngestion(unittest.TestCase):
     def test_summary_reports_ingestion(self):
         args = argparse.Namespace(system="telemem", data="d.json", limit=0, sample_seed=0, top_k=10,
                                   answer_model="m", judge_model=None, telemem_config="c.yaml")
-        row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0,
-               "rounds_ingested": 240, "memories_stored": 400}
+        row = result_row(rounds_ingested=240, memories_stored=400)
         summary = harness.summarize([[dict(row, ingest_errors=3), dict(row, ingest_errors=0)]], args)
         self.assertEqual((summary["ingest_errors_n"], summary["avg_rounds_ingested"],
                           summary["avg_memories_stored"], summary["top_k"]), (3, 240.0, 400.0, 10))
@@ -348,7 +354,7 @@ class TestSelectSubset(unittest.TestCase):
     def test_summary_records_the_subset(self):
         args = argparse.Namespace(system="grep", data="d.json", limit=10, sample_seed=7,
                                   answer_model="m", judge_model=None, telemem_config=None)
-        row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0}
+        row = result_row()
         self.assertEqual(harness.summarize([[row]], args)["subset"],
                          {"limit": 10, "sample_seed": 7, "stratified_by": "question_type"})
         args.limit = 0
@@ -451,6 +457,109 @@ class TestCheckpoint(unittest.TestCase):
         self.assertEqual(harness.ask(client, "m", "prompt", {}, "answer"), "")
 
 
+class TestEmptyAnswer(unittest.TestCase):
+    def test_an_empty_answer_is_wrong_and_the_judge_is_not_asked(self):
+        prompts = []
+
+        def create(model, messages, temperature):
+            prompts.append(messages[0]["content"])
+            content = "yes" if "Gold answer:" in prompts[-1] else None  # a judge that accepts anything
+            return SimpleNamespace(usage=None,
+                                   choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        args = argparse.Namespace(system="grep", output=os.path.join(tmp, "out.json"), resume=False,
+                                  answer_model="m", judge_model=None, grep_char_budget=12_000,
+                                  dataset_sha256="abc", limit=0, sample_seed=0, data="d.json",
+                                  telemem_config=None)
+        instance = dict(inst("q1", "multi-session", "Paris"), question_date="2023/05/01",
+                        haystack_sessions=[[{"role": "user", "content": "q1 happened in Paris"}]])
+        results, _ = harness.run_seed([instance], args, client, 0)
+        self.assertEqual((results[0]["hypothesis"], results[0]["correct"]), ("", False))
+        self.assertEqual(len(prompts), 1)  # the answer call only
+        self.assertEqual(harness.summarize([results], args)["empty_answers_n"], 1)
+
+
+class TestJudgeChecks(unittest.TestCase):
+    """The checks read a run's own answers, which --validate-judge never sees."""
+
+    def checks(self, *rows):
+        return harness.judge_checks([result_row(**{"question_id": f"q{i}", **row})
+                                     for i, row in enumerate(rows)])
+
+    def test_a_rejected_answer_that_states_the_gold_answer_is_listed(self):
+        checks = self.checks(
+            dict(gold_answer="3:1", hypothesis="Your preferred ratio is **3:1**, with bitters.",
+                 correct=False),
+            dict(gold_answer="7 pm", hypothesis="You stop checking email by 7 PM.", correct=True),
+            dict(gold_answer=10, hypothesis="You spent around 10 hours on it.", correct=False),
+        )
+        self.assertEqual(checks["gold_verbatim"], {"n": 3, "rejected": 2, "rejected_ids": ["q0", "q2"]})
+        self.assertEqual(checks["bare_abstention"]["n"], 0)
+
+    def test_gold_verbatim_leaves_out_what_it_cannot_decide(self):
+        checks = self.checks(
+            # the words are part of another word or number
+            dict(gold_answer="10", hypothesis="It was 100 hours.", correct=False),
+            # the question already contains the gold answer
+            dict(question="Who did I meet first, Mark or Tom?", gold_answer="Tom",
+                 hypothesis="You met Mark first; Tom is not mentioned before that.", correct=False),
+            # the answer hedges
+            dict(gold_answer="Paris", hypothesis="I don't have that information, though Paris "
+                 "came up once in a conversation about travel plans for the summer.", correct=False),
+            # the gold answer is a sentence
+            dict(gold_answer="I started taking ukulele lessons with Rachel",
+                 hypothesis="You said: I started taking ukulele lessons with Rachel.", correct=False),
+            # an abstention question
+            dict(question_id="q_abs", gold_answer="Paris", hypothesis="Paris.", correct=False),
+        )
+        self.assertEqual(checks["gold_verbatim"]["n"], 0)
+
+    def test_an_accepted_bare_abstention_is_listed(self):
+        checks = self.checks(
+            dict(hypothesis="I don't have that information.", correct=True),
+            dict(hypothesis="I do not have that information.", correct=False),
+            dict(hypothesis="There is no information about that in the memories.", correct=True),
+            dict(hypothesis="I don\u2019t have that information.", correct=True),
+        )
+        self.assertEqual(checks["bare_abstention"],
+                         {"n": 4, "accepted": 3, "accepted_ids": ["q0", "q2", "q3"]})
+
+    def test_an_abstention_question_is_never_a_bare_abstention(self):
+        checks = self.checks(dict(question_id="q_abs", hypothesis="I don't have that information.",
+                                  correct=True))
+        self.assertEqual(checks["bare_abstention"]["n"], 0)
+
+    def test_an_abstention_with_an_explanation_is_not_bare(self):
+        checks = self.checks(dict(hypothesis="I don't have that information. The memories mention "
+                                  "a trip in May but say nothing about where it went.", correct=True))
+        self.assertEqual(checks["bare_abstention"]["n"], 0)
+
+    def test_warnings_follow_the_limits(self):
+        def made(rejected, verbatim, accepted, bare):
+            return harness.judge_check_warnings({
+                "gold_verbatim": {"n": verbatim, "rejected": rejected, "rejected_ids": []},
+                "bare_abstention": {"n": bare, "accepted": accepted, "accepted_ids": []}})
+
+        self.assertEqual(made(0, 0, 0, 0), [])
+        self.assertEqual(made(10, 100, 5, 100), [])
+        strict, lenient = made(11, 100, 6, 100)
+        self.assertIn("11 of 100", strict)
+        self.assertIn("too strict", strict)
+        self.assertIn("6 of 100", lenient)
+        self.assertIn("too lenient", lenient)
+
+    def test_summary_carries_the_checks(self):
+        args = argparse.Namespace(system="grep", data="d.json", limit=0, sample_seed=0,
+                                  answer_model="m", judge_model=None, telemem_config=None)
+        summary = harness.summarize([[result_row(correct=False)]], args)
+        self.assertEqual(summary["judge_checks"]["gold_verbatim"],
+                         {"n": 1, "rejected": 1, "rejected_ids": ["q1"]})
+        self.assertEqual(summary["empty_answers_n"], 0)
+
+
 class TestProvenance(unittest.TestCase):
     def test_file_sha256(self):
         with tempfile.NamedTemporaryFile(delete=False) as f:
@@ -463,7 +572,7 @@ class TestProvenance(unittest.TestCase):
         args.system, args.telemem_config, args.dataset_sha256 = "grep", None, "abc123"
         expected = {"harness_revision": harness.HARNESS_REVISION,
                     "dataset": "lme.json", "dataset_sha256": "abc123", "subset": None}
-        row = {"question_type": "t", "correct": True, "ingest_secs": 0.0, "search_secs": 0.0}
+        row = result_row()
         run = harness.summarize([[row]], args)
         audit = harness.validate_judge(audit_instances(), args, StubClient(perfect_judge))
         for output in (run, audit):
