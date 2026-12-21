@@ -48,10 +48,11 @@ def _expand_environment(value: Any, config_path: Path) -> Any:
 def load_config(config_path: str) -> TeleMemoryConfig:
     """Load a TeleMem YAML/JSON config and resolve its environment references."""
     config_path = Path(config_path)
-    if config_path.suffix in {".yaml", ".yml"}:
+    suffix = config_path.suffix.lower()
+    if suffix in {".yaml", ".yml"}:
         with open(config_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-    elif config_path.suffix == ".json":
+            data = yaml.safe_load(f) or {}
+    elif suffix == ".json":
         with open(config_path, "r", encoding="utf-8") as f:
             data = json.load(f)
     else:

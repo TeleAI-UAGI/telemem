@@ -201,7 +201,11 @@ class TeleMemory(mem0.Memory):
 
                 result = json.loads(response)
                 logger.debug("Memory fusion result: %s", result)
-                stored_summaries = [item["summary"] for item in result.get("stored_memories", [])]
+                stored_summaries = [
+                    item["summary"]
+                    for item in result.get("stored_memories", [])
+                    if isinstance(item, dict) and isinstance(item.get("summary"), str)
+                ]
             except Exception as e:
                 logger.error(f"LLM fusion failed for cluster: {e}")
                 stored_summaries = new_summaries  # fallback
