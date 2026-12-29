@@ -110,6 +110,8 @@ You can find free API key in [Memobase Cloud](https://memobase.io), or [deploy](
 ```bash
 MEMOBASE_API_KEY=XXXXX
 MEMOBASE_PROJECT_URL=http://localhost:8019 # OPTIONAL
+# Server that answers the questions. It must serve the model as `qwen3-8b`, e.g. with vLLM
+OPENAI_BASE_URL=http://127.0.0.1:8000/v1 # OPTIONAL
 ```
 
 **Command**

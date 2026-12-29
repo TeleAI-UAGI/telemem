@@ -39,15 +39,12 @@ class MemobaseSearch:
         
         self.client.client.timeout = 300.0 # <--- 在这里也添加这一行
         self.top_k = top_k
-        # self.openai_client = OpenAI(
-        #     api_key=os.getenv("OPENAI_API_KEY"),
-        #     base_url=os.getenv("OPENAI_BASE_URL"),
-        # )
+        # An OpenAI-compatible server that serves qwen3-8b, such as a local vLLM
         self.openai_client = OpenAI(
-            api_key="EMPTY", # How to get API Key? https://help.aliyun.com/zh/model-studio/developer-reference/get-api-key
-            base_url="http://117.145.68.73:20091/v1",#"https://dashscope.aliyuncs.com/compatible-mode/v1", 
+            api_key=os.getenv("OPENAI_API_KEY") or "EMPTY",
+            base_url=os.getenv("OPENAI_BASE_URL") or "http://127.0.0.1:8000/v1",
         )
-        print(self.openai_client.api_key, self.openai_client.base_url)
+        print(self.openai_client.base_url)
         time_str = datetime.now().strftime("%Y%m%d%H%M")
         output_path = f"result_memobase_newprompt_{time_str}.json"
         if not os.path.exists(output_path):
