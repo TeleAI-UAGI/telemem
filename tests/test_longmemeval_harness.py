@@ -7,12 +7,15 @@ marked by an `_abs` question_id suffix and clustered together).
 """
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -418,7 +421,8 @@ class TestCheckpoint(unittest.TestCase):
         clean_results, clean_tokens = harness.run_seed(
             self.instances, self.args("clean.json"), AnswerClient(), 0)
         self.assertEqual(dict(tokens), dict(clean_tokens))
-        strip = lambda rows: [{k: v for k, v in r.items() if not k.endswith("_secs")} for r in rows]  # noqa: E731
+        strip = lambda rows: [{k: v for k, v in r.items()  # noqa: E731
+                               if not k.endswith(("_secs", "_at"))} for r in rows]
         self.assertEqual(strip(results), strip(clean_results))
 
     def test_without_resume_starts_over(self):
@@ -577,6 +581,155 @@ class TestProvenance(unittest.TestCase):
         audit = harness.validate_judge(audit_instances(), args, StubClient(perfect_judge))
         for output in (run, audit):
             self.assertEqual({k: output[k] for k in expected}, expected)
+
+
+class TestRunRecord(unittest.TestCase):
+    """The output says which commit, model, dates and settings produced it."""
+
+    SECRET = "sk-must-not-be-published"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def run_main(self, *argv, returned_models=("served-a",), usage=True):
+        """main() over three questions, with a client that names its model per answer."""
+        instances = [dict(inst(f"q{i}", "multi-session", "Paris"), question_date="2023/05/01",
+                          haystack_dates=[""],
+                          haystack_sessions=[[{"role": "user", "content": f"q{i} was in Paris"}]])
+                     for i in range(3)]
+        data = self.write("data.json", json.dumps(instances))
+        out = os.path.join(self.tmp, "out.json")
+        answers = iter(returned_models * 3)
+
+        def create(model, messages, temperature):
+            judged = "Gold answer:" in messages[0]["content"]
+            return SimpleNamespace(
+                model="served-judge" if judged else next(answers),
+                usage=SimpleNamespace(prompt_tokens=7, completion_tokens=1) if usage else None,
+                choices=[SimpleNamespace(message=SimpleNamespace(content="yes" if judged else "Paris"))])
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        stderr = io.StringIO()
+        with mock.patch.object(harness, "OpenAI", return_value=client), \
+                mock.patch.object(harness, "checkout_commit", return_value="c0ffee"), \
+                mock.patch.object(sys, "argv", ["run_telemem.py", "--data", data, "--output", out, *argv]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            harness.main()
+        with open(out, encoding="utf-8") as f:
+            return json.load(f), stderr.getvalue()
+
+    def test_a_run_records_what_answered_it(self):
+        output, stderr = self.run_main(
+            "--system", "grep", "--answer-model", "asked-for",
+            "--answer-base-url", f"https://user:{self.SECRET}@api.example.com:8443/v1")
+        summary = output["summary"]
+        record = summary["run_record"]
+        self.assertEqual(record["answer_models_returned"], [{"value": "served-a", "n": 3}])
+        self.assertEqual(record["judge_models_returned"], [{"value": "served-judge", "n": 3}])
+        self.assertEqual(record["commits"], [{"value": "c0ffee", "n": 3}])
+        self.assertRegex(record["first_answer_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertLessEqual(record["first_answer_at"], record["last_answer_at"])
+        self.assertEqual((summary["answer_model"], summary["answer_host"]), ("asked-for", "api.example.com"))
+        self.assertEqual([r["answer_model_returned"] for r in output["results_by_seed"][0]], ["served-a"] * 3)
+        self.assertNotIn(self.SECRET, json.dumps(output))
+        self.assertNotIn("more than one model", stderr)
+        self.assertNotIn("no token usage", stderr)
+
+    def test_fallback_models_and_missing_usage_are_reported(self):
+        output, stderr = self.run_main("--system", "grep", returned_models=("a", "b"), usage=False)
+        self.assertEqual({m["value"]: m["n"] for m in output["summary"]["run_record"]["answer_models_returned"]},
+                         {"a": 2, "b": 1})
+        self.assertIn("more than one model (a, b)", stderr)
+        self.assertIn("no token usage", stderr)
+
+    def test_the_audit_records_the_judge_that_answered(self):
+        output, _ = self.run_main("--validate-judge")
+        self.assertEqual(output["commit"], "c0ffee")
+        # an audit of three identical answers has no wrong answer to borrow
+        self.assertEqual((output["n_pairs"], output["judge_models_returned"]), (0, []))
+        audit = harness.validate_judge(audit_instances(), audit_args(), StubClient(perfect_judge))
+        self.assertEqual(audit["judge_models_returned"], [{"value": None, "n": 2 * audit["n_pairs"]}])
+
+    def test_rows_from_an_older_checkpoint_count_as_null(self):
+        record = harness.run_record([result_row(), result_row(answer_model_returned="m")])
+        self.assertEqual({m["value"]: m["n"] for m in record["answer_models_returned"]}, {None: 1, "m": 1})
+        self.assertIsNone(record["first_answer_at"])
+
+    def test_telemem_settings_name_the_models_and_no_secret(self):
+        path = self.write("c.yaml", f"""
+llm:
+  provider: openai
+  config: {{model: my-llm, api_key: {self.SECRET}, openai_base_url: "http://{self.SECRET}.internal/v1"}}
+embedder:
+  provider: huggingface
+  config: {{model: BAAI/bge-m3, embedding_dims: 1024, api_key: {self.SECRET}}}
+vector_store:
+  provider: faiss
+  config: {{collection_name: lme, path: db}}
+vlm: {{vlm_api_key: {self.SECRET}}}
+buffer_size: 32
+""")
+        settings = harness.describe_telemem_config(path)
+        self.assertEqual(settings, {
+            "llm": {"provider": "openai", "model": "my-llm"},
+            "embedder": {"provider": "huggingface", "model": "BAAI/bge-m3", "embedding_dims": 1024},
+            "vector_store": {"provider": "faiss"}, "buffer_size": 32, "similarity_threshold": 0.95})
+        self.assertNotIn(self.SECRET, json.dumps(settings))
+
+        memory = RecordingMemory([{"memory": "It was in Paris."}])
+        with mock.patch.object(harness, "build_memory", return_value=memory):
+            output, _ = self.run_main("--system", "telemem", "--telemem-config", path)
+        self.assertEqual(output["summary"]["telemem_settings"], settings)
+
+    def test_default_settings_name_the_default_model(self):
+        from telemem.configs import DEFAULT_OPENAI_LLM_MODEL
+        self.assertEqual(harness.describe_telemem_config(None)["llm"],
+                         {"provider": "openai", "model": DEFAULT_OPENAI_LLM_MODEL, "is_reasoning_model": True})
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class TestCheckoutCommit(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        for name in ("baselines/longmemeval/run_telemem.py", "telemem/mem0.py", "config/config.yaml"):
+            self.edit(name, "original")
+        patch = mock.patch.object(harness, "__file__",
+                                  os.path.join(self.root, "baselines", "longmemeval", "run_telemem.py"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def edit(self, name, text):
+        path = os.path.join(self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def git(self, *command):
+        return subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                               "-c", "commit.gpgsign=false", *command],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_commit_and_local_changes(self):
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": os.path.dirname(self.root)}):
+            self.assertIsNone(harness.checkout_commit())  # not a git checkout
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "first")
+        commit = self.git("rev-parse", "HEAD")
+        self.assertEqual(harness.checkout_commit(), commit)
+        self.edit("config/config.yaml", "my own endpoint")
+        self.edit("baselines/longmemeval/results.json", "untracked")
+        self.assertEqual(harness.checkout_commit(), commit)
+        self.edit("telemem/mem0.py", "patched")
+        self.assertEqual(harness.checkout_commit(), commit + "-modified")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ leaderboard number but a *defensible* one.
 | Multi-seed | `--seeds N` (≥5 for headline claims) → mean ± std |
 | Noise-floor awareness | Per-type Wilson 95% intervals in every summary; the reporting note forbids claiming wins across overlapping intervals |
 | Cost/latency first-class | Ingestion wall-clock, search latency, and token usage in every run |
+| Reproducibility | Every output records the commit, the model ids the endpoint returned, the dates, and TeleMem's models and settings |
 
 ## Setup
 
@@ -68,6 +69,24 @@ without the field is revision 1. `telemem` outputs also record `telemem_version`
 | 1 | Up to commit `f11d21c` |
 | 2 | `telemem` ingests every round instead of one memory per session. `telemem` and `grep` are shown session dates, as `full-context` already was. `grep` skips a turn that does not fit its budget instead of stopping there. The answer prompt no longer calls the context "most relevant first", which was true only of `telemem` |
 | 3 | `telemem` only: the package summarises a whole round, where it used to summarise the round's last message with the user's message as context. `full-context` and `grep` are unchanged from revision 2 |
+
+`summary.run_record` says what produced the answers. It is counted over the questions, so
+it stays correct for a run that was stopped and resumed:
+
+- `answer_models_returned` and `judge_models_returned`: the model ids in the endpoint's
+  replies, which can differ from the one asked for (an alias, or a fallback). The run
+  warns when more than one model answered.
+- `commits`: the commit of the checkout, with `-modified` appended when a tracked file in
+  `telemem/` or `baselines/longmemeval/` differs from it. Publish `git diff` with such a run.
+- `first_answer_at` and `last_answer_at`, in UTC.
+
+A `null` value counts questions that have none, such as those from a checkpoint written
+before these fields existed. Each question also carries its own values. `telemem` outputs
+add `telemem_settings`: the LLM and embedder (provider, model and sampling settings), the
+vector store's provider, `buffer_size` and `similarity_threshold`, read from
+`--telemem-config` when the command starts. Keys and endpoint URLs are not copied. If
+`tokens` is zero the run warns, because the output then cannot show whether the endpoint
+cut the prompts.
 
 The judge audit writes `gold_acceptance` and `wrong_but_topical_acceptance` overall and
 `by_type`, and `pairs` lists both verdicts for every question, so any acceptance can be
@@ -150,7 +169,7 @@ API errors are retried `--max-retries` times (default 5) before the run stops.
   session date lines are added on top.
 - `--system telemem` measures the `telemem` package in this checkout through its public
   `add_batch()` and `search()`, with the LLM, embedder and store of `--telemem-config`.
-  Report the package version and that config with the result.
+  The output records the package version and that config's models and settings.
 - TeleMem's built-in summarisation prompts are written in Chinese, and the character
   prompt asks for a Chinese sentence. On LongMemEval the stored memories can therefore be
   Chinese while the questions and the answer prompt are English.
