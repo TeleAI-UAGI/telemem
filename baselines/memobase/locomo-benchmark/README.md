@@ -88,6 +88,9 @@ Create a `.env` file with your API keys and configurations. You must have beflow
 ```bash
 # OpenAI API key for GPT models and embeddings
 OPENAI_API_KEY="your-openai-api-key"
+
+# DashScope API key for the LLM judge (metrics/llm_judge.py, used by evals.py)
+DASHSCOPE_API_KEY="your-dashscope-api-key"
 ```
 
 Below is the detailed requirements

@@ -8,7 +8,7 @@ import argparse
 client = OpenAI(
     # api_key=os.getenv("OPENAI_API_KEY"),
     # base_url=os.getenv("OPENAI_BASE_URL"),
-    api_key="sk-55091139dcfa4d21a2d55d5387f29b43", # 如何获取API Key：https://help.aliyun.com/zh/model-studio/developer-reference/get-api-key
+    api_key=os.environ["DASHSCOPE_API_KEY"], # 如何获取API Key：https://help.aliyun.com/zh/model-studio/developer-reference/get-api-key
     base_url="https://dashscope.aliyuncs.com/compatible-mode/v1", 
 
 )

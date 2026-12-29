@@ -59,8 +59,6 @@ class MemobaseSearch:
         self.max_memory_context_size = max_memory_context_size
         self.ANSWER_PROMPT = ANSWER_PROMPT_MOOM #ANSWER_PROMPT
 
-        # dashscope.api_key = llm_api_key#"sk-55091139dcfa4d21a2d55d5387f29b43"
-
     def search_memory(self, user_id, query, max_retries=3, retry_delay=1):
         start_time = time.time()
         retries = 0
