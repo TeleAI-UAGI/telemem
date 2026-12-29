@@ -15,6 +15,9 @@ Charter (docs/evaluation.md), mechanized:
   - same information for every system: each one is shown the session dates,
     and --system telemem ingests every round of every session (see
     retrieve_telemem)
+  - reproducibility: every output records what ran, not only what was asked for:
+    the commit, the model id the endpoint returned per question, the dates, and
+    TeleMem's models and settings (see run_record)
 
 LongMemEval: https://github.com/xiaowu0162/LongMemEval (the current official
 release names the file longmemeval_s_cleaned.json; the examples below use the
@@ -47,11 +50,14 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from openai import OpenAI
 
@@ -117,9 +123,8 @@ STOPWORDS = set(
 #                          Retrieval strategies                               #
 # --------------------------------------------------------------------------- #
 
-def build_memory(config_path, workdir):
-    """Fresh TeleMemory with an isolated FAISS store under `workdir`."""
-    import telemem
+def build_config(config_path, workdir):
+    """The TeleMem config of a run, with its FAISS store and history under `workdir`."""
     from telemem.utils import load_config
     from telemem.configs import TeleMemoryConfig
 
@@ -135,7 +140,41 @@ def build_memory(config_path, workdir):
             },
             history_db_path=os.path.join(workdir, "history.db"),
         )
-    return telemem.Memory(config=config)
+    return config
+
+
+def build_memory(config_path, workdir):
+    """Fresh TeleMemory with an isolated FAISS store under `workdir`."""
+    import telemem
+    return telemem.Memory(config=build_config(config_path, workdir))
+
+
+# The model settings copied into the output. A list of what to keep, not of what to
+# remove: a config also holds keys and endpoint URLs, which must not end up in an output.
+PUBLISHED_MODEL_SETTINGS = ("model", "embedding_dims", "temperature", "top_p", "max_tokens",
+                            "is_reasoning_model", "reasoning_effort")
+
+
+def describe_telemem_config(config_path):
+    """The parts of a TeleMem config that affect the result and are safe to publish.
+
+    A setting the config does not name is left out: the provider's default applies.
+    """
+    from telemem.configs import apply_llm_defaults
+
+    config = build_config(config_path, "")
+    apply_llm_defaults(config)  # as TeleMemory does, so the default model is named
+    described = {}
+    for part in ("llm", "embedder"):
+        section = getattr(config, part)
+        settings = section.config or {}
+        described[part] = {"provider": section.provider,
+                           **{k: settings[k] for k in PUBLISHED_MODEL_SETTINGS
+                              if settings.get(k) is not None}}
+    described["vector_store"] = {"provider": config.vector_store.provider}
+    described["buffer_size"] = config.buffer_size
+    described["similarity_threshold"] = config.similarity_threshold
+    return described
 
 
 def normalize_session(session):
@@ -283,10 +322,14 @@ RETRIEVERS = {
 #                          Answer / judge                                     #
 # --------------------------------------------------------------------------- #
 
-def ask(client, model, prompt, tokens, bucket):
+def ask(client, model, prompt, tokens, bucket, served=None):
+    """One completion's text. `served`, if given, gets the model id the endpoint returned,
+    under `bucket`; it can differ from the one asked for (an alias, a fallback)."""
     response = client.chat.completions.create(
         model=model, messages=[{"role": "user", "content": prompt}], temperature=0.0
     )
+    if served is not None:
+        served[bucket] = getattr(response, "model", None)
     if response.usage:
         tokens[f"{bucket}_prompt"] += response.usage.prompt_tokens
         tokens[f"{bucket}_completion"] += response.usage.completion_tokens
@@ -294,10 +337,10 @@ def ask(client, model, prompt, tokens, bucket):
     return (response.choices[0].message.content or "").strip()
 
 
-def judge(client, model, inst, hypothesis, tokens):
+def judge(client, model, inst, hypothesis, tokens, served=None):
     verdict = ask(client, model, JUDGE_PROMPT.format(
         question=inst["question"], answer=inst["answer"], hypothesis=hypothesis
-    ), tokens, "judge")
+    ), tokens, "judge", served)
     return verdict.strip().lower().startswith("yes")
 
 
@@ -360,14 +403,15 @@ def run_seed(instances, args, client, seed):
         if inst["question_id"] in done_ids:
             continue
         memories, ingest_s, search_s, meta = retriever(inst, args, f"{seed}_{i}")
+        served = {}
         hypothesis = ask(client, args.answer_model, ANSWER_PROMPT.format(
             memories=memories,
             question_date=inst.get("question_date", "unknown"),
             question=inst["question"],
-        ), tokens, "answer")
+        ), tokens, "answer", served)
         # No answer is a wrong answer; a judge asked about an empty one may say otherwise.
         correct = bool(hypothesis) and judge(
-            client, args.judge_model or args.answer_model, inst, hypothesis, tokens)
+            client, args.judge_model or args.answer_model, inst, hypothesis, tokens, served)
         results.append({
             "question_id": inst["question_id"],
             "question_type": inst.get("question_type", "unknown"),
@@ -377,6 +421,10 @@ def run_seed(instances, args, client, seed):
             "correct": correct,
             "ingest_secs": round(ingest_s, 2),
             "search_secs": round(search_s, 4),
+            "answered_at": utc_now(),
+            "answer_model_returned": served.get("answer"),
+            "judge_model_returned": served.get("judge"),  # None if the judge was not asked
+            "commit": getattr(args, "commit", None),
             **meta,
         })
         save_checkpoint(path, args, results, tokens)
@@ -433,6 +481,14 @@ def validate_judge(instances, args, client):
         by_type[inst.get("question_type", "unknown")].append(inst)
 
     tokens = defaultdict(int)
+    returned = []
+
+    def accepts(inst, answer):
+        served = {}
+        verdict = judge(client, judge_model, inst, str(answer), tokens, served)
+        returned.append(served.get("judge"))
+        return verdict
+
     pairs, skipped = [], 0
     for qtype, insts in by_type.items():
         for idx, inst in enumerate(insts):
@@ -445,8 +501,8 @@ def validate_judge(instances, args, client):
                 "donor_question_id": donor["question_id"],
                 "question_type": qtype,
                 "abstention": is_abstention(inst),
-                "gold_accepted": judge(client, judge_model, inst, str(inst["answer"]), tokens),
-                "wrong_accepted": judge(client, judge_model, inst, str(donor["answer"]), tokens),
+                "gold_accepted": accepts(inst, inst["answer"]),
+                "wrong_accepted": accepts(inst, donor["answer"]),
             })
             if len(pairs) % 20 == 0:
                 print(f"[judge audit] {len(pairs)} pairs: "
@@ -468,7 +524,10 @@ def validate_judge(instances, args, client):
     summary = {
         "mode": "judge-validation",
         **provenance(args),
+        "commit": getattr(args, "commit", None),
+        "audited_at": utc_now(),
         "judge_model": judge_model,
+        "judge_models_returned": tally(returned),
         "judge_prompt": JUDGE_PROMPT,
         "n_pairs": n,
         "n_skipped_no_donor": skipped,
@@ -590,6 +649,67 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def checkout_commit():
+    """The commit this harness runs from, or None outside a git checkout.
+
+    "-modified" is appended when a tracked file of the package or of this harness
+    differs from that commit. Edits elsewhere, such as in config/, do not count.
+    """
+    here = Path(__file__).resolve().parent
+
+    def git(*command):
+        return subprocess.run(["git", "-C", str(here), *command], capture_output=True,
+                              text=True, check=True, timeout=30).stdout.strip()
+    try:
+        commit = git("rev-parse", "HEAD")
+        changed = git("status", "--porcelain", "--untracked-files=no", "--",
+                      str(here), str(here.parents[1] / "telemem"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return commit + ("-modified" if changed else "")
+
+
+def tally(values):
+    """How often each value occurs, most frequent first. A null value is a row that has
+    none: the judge was not asked, the endpoint named no model, or the row comes from a
+    checkpoint older than the field."""
+    return [{"value": value, "n": n} for value, n in Counter(values).most_common()]
+
+
+def run_record(rows):
+    """What answered the questions, and when, counted over the rows themselves.
+
+    A run can be stopped and resumed days later from another commit, and an endpoint
+    can answer with another model than the one asked for, so each row carries its own
+    values.
+    """
+    dates = sorted(r["answered_at"] for r in rows if r.get("answered_at"))
+    return {
+        "first_answer_at": dates[0] if dates else None,
+        "last_answer_at": dates[-1] if dates else None,
+        "commits": tally(r.get("commit") for r in rows),
+        "answer_models_returned": tally(r.get("answer_model_returned") for r in rows),
+        "judge_models_returned": tally(r.get("judge_model_returned") for r in rows),
+    }
+
+
+def record_warnings(summary):
+    """One sentence per sign that the output cannot show which model saw what."""
+    warnings = []
+    models = [m["value"] for m in summary["run_record"]["answer_models_returned"] if m["value"]]
+    if len(models) > 1:
+        warnings.append(f"the endpoint answered with more than one model ({', '.join(models)}); "
+                        "the run does not hold the answer model constant")
+    if not summary["tokens"].get("answer_prompt"):
+        warnings.append("the endpoint reported no token usage, so the output cannot show whether "
+                        "the prompts reached the model whole")
+    return warnings
+
+
 def provenance(args):
     """What a result covers: harness revision, dataset file, its hash, any --limit sample."""
     return {
@@ -635,6 +755,9 @@ def summarize(all_seed_results, args):
         # Answers with no text. They are scored wrong and the judge is not asked.
         "empty_answers_n": sum(1 for r in pooled if not r["hypothesis"]),
         "judge_checks": judge_checks(pooled),
+        # The host only: a base URL can carry credentials.
+        "answer_host": urlsplit(getattr(args, "answer_base_url", None) or "").hostname,
+        "run_record": run_record(pooled),
         "telemem_config": args.telemem_config,
         "reporting_note": (
             "Charter: single-seed numbers are PRELIMINARY; do not claim a win over another "
@@ -652,6 +775,7 @@ def summarize(all_seed_results, args):
         import telemem
         n = max(len(pooled), 1)
         summary["telemem_version"] = telemem.__version__
+        summary["telemem_settings"] = getattr(args, "telemem_settings", None)
         summary["top_k"] = getattr(args, "top_k", None)
         summary["avg_rounds_ingested"] = round(sum(r.get("rounds_ingested", 0) for r in pooled) / n, 1)
         summary["avg_memories_stored"] = round(sum(r.get("memories_stored", 0) for r in pooled) / n, 1)
@@ -695,6 +819,10 @@ def main():
     if args.limit <= 0 or args.limit >= len(instances):
         args.limit = 0  # nothing to sample; report the run as the full file
     instances = select_subset(instances, args.limit, args.sample_seed)
+    # Read before the first question: a run takes hours, and the files can change under it.
+    args.commit = checkout_commit()
+    if args.system == "telemem" and not args.validate_judge:
+        args.telemem_settings = describe_telemem_config(args.telemem_config)
 
     client = OpenAI(base_url=args.answer_base_url, api_key=args.answer_api_key,
                     max_retries=args.max_retries)
@@ -723,6 +851,8 @@ def main():
         if summary["empty_answers_n"]:
             print(f"WARNING: {summary['empty_answers_n']} answers were empty and are scored as "
                   "wrong. Report the count with the accuracy.", file=sys.stderr)
+        for warning in record_warnings(summary):
+            print(f"WARNING: {warning}.", file=sys.stderr)
         for warning in judge_check_warnings(summary["judge_checks"]):
             print(f"WARNING: {warning}. Do not report the judged accuracy of this run; "
                   "see summary.judge_checks.", file=sys.stderr)

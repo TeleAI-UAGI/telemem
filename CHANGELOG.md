@@ -29,6 +29,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   happens too often. An empty answer is scored as wrong without asking the
   judge, and `summary.empty_answers_n` counts them. The harness revision is
   unchanged: the text shown to the answer model is the same (refs #10).
+- LongMemEval harness: every output now records what produced it: the commit, and
+  whether the package or harness was modified; the model ids the endpoint returned;
+  the dates; and, for `telemem`, the LLM, embedder and settings of the config, without
+  keys or endpoint URLs. The run warns when more than one model answered, and when the
+  endpoint reported no token usage. The harness revision is unchanged (refs #10).
 
 ## [1.11.2] - 2026-12-16
 
