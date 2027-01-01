@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Offline tests for the OpenAI-compatible provider config examples
-(Ollama, DeepSeek, Moonshot/Kimi). Follows the pattern of test_minimax.py.
+(Ollama, DeepSeek, Moonshot/Kimi, AI API). Follows the pattern of test_minimax.py.
 
 Unit tests (no API key required):
   - Config file loading and validation
@@ -10,6 +10,7 @@ Unit tests (no API key required):
 Integration tests are gated behind environment variables:
   - DEEPSEEK_API_KEY for DeepSeek
   - MOONSHOT_API_KEY for Moonshot
+  - AIAPI_NETWORK_API_KEY for AI API
   - TELEMEM_TEST_OLLAMA=1 for a locally running Ollama server
 """
 
@@ -32,6 +33,7 @@ PROVIDERS = {
     "ollama": ("config.ollama.yaml", "localhost:11434", None),
     "deepseek": ("config.deepseek.yaml", "api.deepseek.com", ("deepseek-",)),
     "moonshot": ("config.moonshot.yaml", "api.moonshot.", ("kimi-", "moonshot-")),
+    "aiapi": ("config.aiapi.yaml", "api.aiapi.network", ("glm-",)),
 }
 
 
@@ -122,6 +124,7 @@ class TestTeleMemoryConfigConstruction(unittest.TestCase):
 
         test_keys = {
             "DEEPSEEK_API_KEY": "deepseek-test-key",
+            "AIAPI_NETWORK_API_KEY": "aiapi-test-key",
             "OPENAI_API_KEY": "openai-test-key",
         }
         with patch.dict(os.environ, test_keys):
@@ -155,6 +158,38 @@ class TestTeleMemoryConfigConstruction(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "DEEPSEEK_API_KEY"):
                 load_config(str(CONFIG_DIR / "config.deepseek.yaml"))
+
+    def test_aiapi_keys_expand_from_environment(self):
+        from telemem.utils import load_config
+
+        test_keys = {
+            "AIAPI_NETWORK_API_KEY": "aiapi-test-key",
+            "OPENAI_API_KEY": "openai-test-key",
+        }
+        with patch.dict(os.environ, test_keys):
+            config = load_config(str(CONFIG_DIR / "config.aiapi.yaml"))
+
+        self.assertEqual(config.llm.config["openai_base_url"], "https://api.aiapi.network/v1")
+        self.assertEqual(config.llm.config["api_key"], "aiapi-test-key")
+        self.assertEqual(config.embedder.config["openai_base_url"], "https://api.openai.com/v1")
+        self.assertEqual(config.embedder.config["api_key"], "openai-test-key")
+
+    def test_missing_aiapi_key_fails_with_variable_name(self):
+        from telemem.utils import load_config
+
+        with patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "openai-test-key"},
+            clear=True,
+        ):
+            with self.assertRaisesRegex(ValueError, "AIAPI_NETWORK_API_KEY"):
+                load_config(str(CONFIG_DIR / "config.aiapi.yaml"))
+
+    def test_aiapi_preset_forwards_reasoning_effort(self):
+        """mem0 sends reasoning_effort only for a model marked as a reasoning model."""
+        llm_config = _load("aiapi")["llm"]["config"]
+        self.assertIs(llm_config["is_reasoning_model"], True)
+        self.assertEqual(llm_config["reasoning_effort"], "none")
 
     def test_json_environment_expansion_cannot_change_config_structure(self):
         from telemem.utils import load_config
@@ -202,6 +237,24 @@ class TestMoonshotIntegration(unittest.TestCase):
             model="kimi-k2-0905-preview",
             messages=[{"role": "user", "content": "Reply with the single word: pong"}],
             max_tokens=8,
+        )
+        self.assertTrue(response.choices[0].message.content.strip())
+
+
+@unittest.skipUnless(os.getenv("AIAPI_NETWORK_API_KEY"), "AIAPI_NETWORK_API_KEY not set")
+class TestAIAPIIntegration(unittest.TestCase):
+    def test_chat_completion(self):
+        from openai import OpenAI
+
+        llm_config = _load("aiapi")["llm"]["config"]
+        client = OpenAI(
+            base_url=llm_config["openai_base_url"],
+            api_key=os.environ["AIAPI_NETWORK_API_KEY"],
+        )
+        response = client.chat.completions.create(
+            model=llm_config["model"],
+            messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+            reasoning_effort=llm_config["reasoning_effort"],
         )
         self.assertTrue(response.choices[0].message.content.strip())
 

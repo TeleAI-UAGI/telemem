@@ -318,6 +318,7 @@ TeleMem works with **any OpenAI-compatible endpoint**. Ready-to-use config examp
 | **DeepSeek** | [`config.deepseek.yaml`](config/config.deepseek.yaml) | `deepseek-chat` / `deepseek-reasoner` | external (e.g. OpenAI) | `DEEPSEEK_API_KEY` + `OPENAI_API_KEY` |
 | **Moonshot (Kimi)** | [`config.moonshot.yaml`](config/config.moonshot.yaml) | `kimi-k2-0905-preview` | external (e.g. OpenAI) | `.cn` and `.ai` endpoints supported |
 | **MiniMax** | [`config.minimax.yaml`](config/config.minimax.yaml) | `MiniMax-M3.1-Flash` / `MiniMax-M4` / `MiniMax-M3` | external (e.g. OpenAI) | see section above |
+| **AI API** | [`config.aiapi.yaml`](config/config.aiapi.yaml) | `glm-5.3-flash` or another listed model | external (e.g. OpenAI) | `AIAPI_NETWORK_API_KEY` + `OPENAI_API_KEY` |
 
 ```shell
 TELEMEM_CONFIG=config/config.ollama.yaml python examples/quickstart.py   # 100% local memory

@@ -1,0 +1,35 @@
+# TeleMem configuration using AI API (aiapi.network) as the LLM provider
+#
+# AI API is a hosted, OpenAI-compatible API that serves models from several labs.
+# Get your API key at: https://aiapi.network/keys
+#
+# Any chat model id from https://aiapi.network/pricing.md can be used. The one
+# below thinks before it answers unless reasoning_effort is "none". Other models
+# may not accept "none": remove that line when you change the model.
+
+llm:
+  provider: openai
+  config:
+    model: glm-5.3-flash
+    openai_base_url: https://api.aiapi.network/v1
+    api_key: ${AIAPI_NETWORK_API_KEY}
+    is_reasoning_model: true  # Forward reasoning_effort; omit the adapter's small default token cap
+    reasoning_effort: none
+
+embedder:
+  provider: openai
+  config:
+    model: text-embedding-3-small
+    openai_base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY}
+
+vector_store:
+  provider: faiss
+  config:
+    collection_name: telemem
+    path: db/faiss_db
+
+history_db_path: db/history.db
+
+buffer_size: 64
+similarity_threshold: 0.95

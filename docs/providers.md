@@ -10,6 +10,7 @@ TeleMem works with **any OpenAI-compatible endpoint**: set `provider: openai` an
 | **DeepSeek** | `config.deepseek.yaml` | `deepseek-chat` / `deepseek-reasoner` | external (e.g. OpenAI) | `DEEPSEEK_API_KEY` + `OPENAI_API_KEY` |
 | **Moonshot (Kimi)** | `config.moonshot.yaml` | `kimi-k2-0905-preview` | external (e.g. OpenAI) | `.cn` and `.ai` endpoints |
 | **MiniMax** | `config.minimax.yaml` | `MiniMax-M3.1-Flash` (default) / `MiniMax-M4` / `MiniMax-M3` (1M context) | external (e.g. OpenAI) | global `api.minimax.io` and China `api.minimax.cn`; M4 and Flash use adaptive thinking with max effort by default; temperature is ignored |
+| **AI API** ([aiapi.network](https://aiapi.network)) | `config.aiapi.yaml` | `glm-5.3-flash` or another [listed model](https://aiapi.network/pricing.md) | external (e.g. OpenAI) | `AIAPI_NETWORK_API_KEY` + `OPENAI_API_KEY`; the preset turns thinking off |
 | **Local Qwen (vLLM etc.)** | `config.yaml` | `qwen3-8b` | `qwen3-8b-embedding` | the configuration used in the Tech Report |
 | **OpenAI** | *(default: `Memory()` with no config)* | `gpt-6-luna` | `text-embedding-3-small` | needs `OPENAI_API_KEY` |
 
@@ -33,8 +34,8 @@ TELEMEM_CONFIG=config/config.deepseek.yaml python examples/quickstart.py
 
 Config values may reference environment variables as `${NAME}`. Expansion happens after
 YAML/JSON parsing (so a value cannot inject configuration structure), and loading fails with
-the missing variable's name if a referenced value is unset. The DeepSeek example uses this
-form for both API keys.
+the missing variable's name if a referenced value is unset. The DeepSeek and AI API examples
+use this form for both API keys.
 
 ## OpenAI
 
