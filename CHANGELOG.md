@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Provider config example for AI API (aiapi.network), an OpenAI-compatible API:
+  `config/config.aiapi.yaml`, with offline tests and documentation.
+
 ### Fixed
 - `add_batch()` could raise `AttributeError` while merging similar memories, and
   then merge the same buffered memories again on the next call. This happened
